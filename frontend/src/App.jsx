@@ -79,7 +79,9 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      if (preview) URL.revokeObjectURL(preview);
+      if (preview?.startsWith("blob:")) {
+        URL.revokeObjectURL(preview);
+      }
     };
   }, [preview]);
 
@@ -250,15 +252,39 @@ export default function App() {
   function handleFileChange(selectedFile) {
     if (!selectedFile) return;
 
-    if (!selectedFile.type.startsWith("image/")) {
-      setMessage("Please select an image file.");
+    const extension = selectedFile.name.split(".").pop().toLowerCase();
+
+    const supportedExtensions = [
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+      "bmp",
+      "tif",
+      "tiff",
+      "eps",
+    ];
+
+    if (!supportedExtensions.includes(extension)) {
+      setMessage("Please select a supported image file.");
       return;
     }
 
-    if (preview) URL.revokeObjectURL(preview);
+    if (preview?.startsWith("blob:")) {
+      URL.revokeObjectURL(preview);
+    }
 
     setFile(selectedFile);
-    setPreview(URL.createObjectURL(selectedFile));
+
+    if (["tif", "tiff", "eps"].includes(extension)) {
+      setPreview("");
+      setMessage("This image will be previewed after uploading.");
+    } else {
+      setPreview(URL.createObjectURL(selectedFile));
+      setMessage("");
+    }
+
     setUploadedImage("");
     setFilename("");
     setHistory([]);
@@ -268,7 +294,6 @@ export default function App() {
     setReplacement("");
     setInlineEditor(null);
     resetTextStyle();
-    setMessage("");
     setZoom(100);
     setShowCompare(false);
   }
@@ -280,17 +305,33 @@ export default function App() {
     }
 
     setLoading(true);
-    setMessage("Uploading image...");
+    setMessage("Uploading and processing image...");
 
     try {
       const result = await uploadImage(file);
-      if (!result?.filename) throw new Error(result?.error || "Upload failed.");
+
+      if (!result?.filename) {
+        throw new Error(result?.error || "Upload failed.");
+      }
 
       const imageUrl = getImageUrl(result.filename);
 
+      if (preview?.startsWith("blob:")) {
+        URL.revokeObjectURL(preview);
+      }
+
       setFilename(result.filename);
       setUploadedImage(imageUrl);
-      setHistory([{ filename: result.filename, url: imageUrl, label: "Original" }]);
+      setPreview(imageUrl);
+
+      setHistory([
+        {
+          filename: result.filename,
+          url: imageUrl,
+          label: "Original",
+        },
+      ]);
+
       setHistoryIndex(0);
       setDetectedText([]);
       setSelectedText(null);
@@ -622,7 +663,8 @@ export default function App() {
     setMessage("Edit the text directly. Press Enter to apply.");
   }
 
-  function handleTextDragStart(event, item) {
+  // Start dragging a detected text region.
+  function handleTextDragStart(event, item, index) {
     if (loading || inlineEditor) return;
 
     const point = getImagePoint(event);
@@ -630,6 +672,7 @@ export default function App() {
 
     textDragRef.current = {
       item,
+      index,
       startX: point.x,
       startY: point.y,
       originalX: Number(item.x),
@@ -639,12 +682,14 @@ export default function App() {
       moved: false,
     };
 
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
+  // Update the detected text box position while dragging.
   function handleTextDragMove(event) {
     const drag = textDragRef.current;
-    if (!drag) return;
+    if (!drag || loading) return;
 
     const point = getImagePoint(event);
     if (!point) return;
@@ -658,34 +703,56 @@ export default function App() {
 
     if (!drag.moved) return;
 
+    const maxX = Math.max(0, imageDimensions.width - Number(drag.item.width));
+    const maxY = Math.max(0, imageDimensions.height - Number(drag.item.height));
+
     drag.targetX = Math.max(
       0,
-      Math.min(imageDimensions.width - drag.item.width, drag.originalX + dx)
+      Math.min(maxX, drag.originalX + dx)
     );
 
     drag.targetY = Math.max(
       0,
-      Math.min(imageDimensions.height - drag.item.height, drag.originalY + dy)
+      Math.min(maxY, drag.originalY + dy)
     );
 
     setDetectedText((previous) =>
-      previous.map((item) =>
-        item === drag.item
-          ? { ...item, displayX: drag.targetX, displayY: drag.targetY }
+      previous.map((item, index) =>
+        index === drag.index
+          ? {
+              ...item,
+              displayX: drag.targetX,
+              displayY: drag.targetY,
+            }
           : item
       )
     );
   }
 
+  // Remove the original text and redraw it at the new position.
   async function handleTextDragEnd() {
     const drag = textDragRef.current;
     textDragRef.current = null;
 
     if (!drag || !drag.moved) return;
 
-    const { item, targetX, targetY } = drag;
+    const { item, index, targetX, targetY } = drag;
 
-    if (targetX === item.x && targetY === item.y) return;
+    if (
+      Math.round(targetX) === Math.round(Number(item.x)) &&
+      Math.round(targetY) === Math.round(Number(item.y))
+    ) {
+      setDetectedText((previous) =>
+        previous.map((region, regionIndex) => {
+          if (regionIndex !== index) return region;
+          const restored = { ...region };
+          delete restored.displayX;
+          delete restored.displayY;
+          return restored;
+        })
+      );
+      return;
+    }
 
     setLoading(true);
     setMessage("Moving text on the image...");
@@ -708,22 +775,24 @@ export default function App() {
       });
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not move text.");
+      if (!response.ok) {
+        throw new Error(result.error || "Could not move text.");
+      }
 
       await addEditedVersion(result, "Text Move");
       setMessage("Text moved successfully.");
     } catch (error) {
       setDetectedText((previous) =>
-        previous.map((region) => {
-          if (region === item) {
-            const restored = { ...region };
-            delete restored.displayX;
-            delete restored.displayY;
-            return restored;
-          }
-          return region;
+        previous.map((region, regionIndex) => {
+          if (regionIndex !== index) return region;
+
+          const restored = { ...region };
+          delete restored.displayX;
+          delete restored.displayY;
+          return restored;
         })
       );
+
       setMessage(error.message || "Text movement failed.");
     } finally {
       setLoading(false);
@@ -797,7 +866,10 @@ export default function App() {
   }
 
   function changeImage() {
-    if (preview) URL.revokeObjectURL(preview);
+    if (preview?.startsWith("blob:")) {
+      URL.revokeObjectURL(preview);
+    }
+
     setFile(null);
     setPreview("");
     setUploadedImage("");
@@ -826,7 +898,16 @@ export default function App() {
       const top = (Number(displayY || 0) / imageDimensions.height) * 100;
       const width = (Number(item.width || 0) / imageDimensions.width) * 100;
       const height = (Number(item.height || 0) / imageDimensions.height) * 100;
-      const isSelected = selectedText === item;
+
+      const isSelected =
+        selectedText === item ||
+        (
+          selectedText &&
+          selectedText.x === item.x &&
+          selectedText.y === item.y &&
+          selectedText.text === item.text
+        );
+
       const isEditing = inlineEditor?.item === item;
 
       if (isEditing) {
@@ -884,7 +965,7 @@ export default function App() {
           title={`${item.text || "Detected text"} — double-click to edit, drag to move`}
           onClick={() => selectTextRegion(item)}
           onDoubleClick={() => openInlineEditor(item)}
-          onPointerDown={(event) => handleTextDragStart(event, item)}
+          onPointerDown={(event) => handleTextDragStart(event, item, index)}
           onPointerMove={handleTextDragMove}
           onPointerUp={handleTextDragEnd}
           onPointerCancel={handleTextDragEnd}
@@ -978,7 +1059,7 @@ export default function App() {
                   Browse Image
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.eps,.tif,.tiff"
                     hidden
                     onChange={(event) => handleFileChange(event.target.files?.[0])}
                   />

@@ -1197,6 +1197,7 @@ def home():
 # IMAGE UPLOAD
 # ==================================================
 
+
 @app.route("/api/upload", methods=["POST"])
 def upload_image():
     if "image" not in request.files:
@@ -1211,14 +1212,67 @@ def upload_image():
         return jsonify({"error": "Unsupported image format"}), 400
 
     filename = secure_filename(file.filename)
-    extension = os.path.splitext(filename)[1].lower()
-    unique_filename = f"{uuid.uuid4().hex}{extension}"
 
+    if not filename:
+        return jsonify({"error": "Invalid filename"}), 400
+
+    extension = os.path.splitext(filename)[1].lower()
+    unique_id = uuid.uuid4().hex
+
+    # Convert EPS, TIF and TIFF into PNG
+    if extension in {".eps", ".tif", ".tiff"}:
+        temporary_filename = f"{unique_id}{extension}"
+        temporary_path = os.path.join(
+            UPLOAD_FOLDER, temporary_filename
+        )
+
+        output_filename = f"{unique_id}.png"
+        output_path = os.path.join(UPLOAD_FOLDER, output_filename)
+
+        try:
+            file.save(temporary_path)
+
+            with Image.open(temporary_path) as source:
+                source.seek(0)
+                converted_image = source.convert("RGB")
+                converted_image.save(output_path, format="PNG")
+
+            image_info = get_image_info(output_path)
+
+            return jsonify({
+                "status": "success",
+                "message": (
+                    f"{extension.upper()} image converted to PNG successfully"
+                ),
+                "filename": output_filename,
+                "image_url": f"/api/uploads/{output_filename}",
+                "image_info": image_info
+            }), 201
+
+        except Exception as error:
+            if os.path.exists(output_path):
+                os.remove(output_path)
+
+            return jsonify({
+                "error": (
+                    "Image conversion failed. "
+                    "For EPS files, check Ghostscript installation. "
+                    f"Details: {str(error)}"
+                )
+            }), 400
+
+        finally:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+
+    # Normal PNG, JPG, JPEG and WEBP upload
+    unique_filename = f"{unique_id}{extension}"
     file_path = os.path.join(UPLOAD_FOLDER, unique_filename)
-    file.save(file_path)
 
     try:
+        file.save(file_path)
         image_info = get_image_info(file_path)
+
     except Exception:
         if os.path.exists(file_path):
             os.remove(file_path)

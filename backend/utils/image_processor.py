@@ -5,7 +5,15 @@ from PIL import Image
 
 def allowed_file(filename):
     """Check whether the uploaded file is a supported image."""
-    allowed_extensions = {"png", "jpg", "jpeg", "webp"}
+    allowed_extensions = {
+        "png",
+        "jpg",
+        "jpeg",
+        "webp",
+        "tif",
+        "tiff",
+        "eps",
+    }
 
     return (
         "." in filename
