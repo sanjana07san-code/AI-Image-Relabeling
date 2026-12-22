@@ -1,0 +1,1190 @@
+
+import { useEffect, useRef, useState } from "react";
+import { uploadImage, getImageUrl } from "./api";
+import "./App.css";
+
+const API = "http://127.0.0.1:5000";
+
+const FONT_OPTIONS = [
+  "Arial",
+  "Calibri",
+  "Georgia",
+  "Times New Roman",
+  "Verdana",
+  "Impact",
+  "Comic Sans MS",
+  "Papyrus",
+  "Gabriola",
+  "Brush Script MT",
+  "Chiller",
+];
+
+function apiUrl(path) {
+  if (!path) return "";
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `${API}${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
+const DEFAULT_TEXT_STYLE = {
+  font_family: "Arial",
+  font_size: 0,
+  font_color: "#222222",
+  font_weight: "normal",
+  font_style: "normal",
+  text_align: "center",
+  letter_spacing: 0,
+  vertical_scale: 100,
+  text_effect: "none",
+  outline_color: "#ffffff",
+  outline_width: 2,
+  shadow_color: "#000000",
+  shadow_blur: 3,
+};
+
+export default function App() {
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState("");
+  const [uploadedImage, setUploadedImage] = useState("");
+  const [filename, setFilename] = useState("");
+
+  const [history, setHistory] = useState([]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+
+  const [tool, setTool] = useState("click");
+  const [brushSize, setBrushSize] = useState(25);
+  const [zoom, setZoom] = useState(100);
+  const [colorTolerance, setColorTolerance] = useState(110);
+
+  const [detectedText, setDetectedText] = useState([]);
+  const [selectedText, setSelectedText] = useState(null);
+  const [replacement, setReplacement] = useState("");
+  const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
+  const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
+
+  const [loading, setLoading] = useState(false);
+  const [drawing, setDrawing] = useState(false);
+  const [compareValue, setCompareValue] = useState(50);
+  const [showCompare, setShowCompare] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const imageRef = useRef(null);
+  const maskCanvasRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
+  const drawingRef = useRef(false);
+  const lastPointRef = useRef(null);
+  const clickPointRef = useRef(null);
+
+  const currentVersion = history[historyIndex] || null;
+  const currentImage = currentVersion?.url || uploadedImage;
+  const currentFilename = currentVersion?.filename || filename;
+  const originalImage = history[0]?.url || uploadedImage;
+
+  const canUndo = historyIndex > 0;
+  const canRedo = historyIndex < history.length - 1;
+
+  useEffect(() => {
+    return () => {
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
+
+  function updateTextStyle(key, value) {
+    setTextStyle((previous) => ({
+      ...previous,
+      [key]: value,
+    }));
+  }
+
+  function resetTextStyle() {
+    setTextStyle(DEFAULT_TEXT_STYLE);
+  }
+
+  function clearMask() {
+    const mask = maskCanvasRef.current;
+    const overlay = overlayCanvasRef.current;
+
+    if (mask) {
+      const ctx = mask.getContext("2d");
+      ctx.clearRect(0, 0, mask.width, mask.height);
+      ctx.fillStyle = "black";
+      ctx.fillRect(0, 0, mask.width, mask.height);
+    }
+
+    if (overlay) {
+      overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+    }
+  }
+
+  function prepareCanvases() {
+    const image = imageRef.current;
+    const mask = maskCanvasRef.current;
+    const overlay = overlayCanvasRef.current;
+
+    if (!image || !mask || !overlay || !image.naturalWidth) return;
+
+    mask.width = image.naturalWidth;
+    mask.height = image.naturalHeight;
+    overlay.width = image.naturalWidth;
+    overlay.height = image.naturalHeight;
+
+    const ctx = mask.getContext("2d");
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, mask.width, mask.height);
+
+    overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+
+    setImageDimensions({
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+    });
+  }
+
+  function renderOverlay() {
+    const mask = maskCanvasRef.current;
+    const overlay = overlayCanvasRef.current;
+
+    if (!mask || !overlay || !mask.width || !mask.height) return;
+
+    const pixels = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height);
+    const ctx = overlay.getContext("2d");
+    const output = ctx.createImageData(mask.width, mask.height);
+
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i] > 127) {
+        output.data[i] = 255;
+        output.data[i + 1] = 55;
+        output.data[i + 2] = 55;
+        output.data[i + 3] = 115;
+      }
+    }
+
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    ctx.putImageData(output, 0, 0);
+  }
+
+  function getImagePoint(event) {
+    const image = imageRef.current;
+    if (!image) return null;
+
+    const rect = image.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+
+    return {
+      x: Math.max(0, Math.min(image.naturalWidth - 1,
+        Math.round(((event.clientX - rect.left) / rect.width) * image.naturalWidth))),
+      y: Math.max(0, Math.min(image.naturalHeight - 1,
+        Math.round(((event.clientY - rect.top) / rect.height) * image.naturalHeight))),
+    };
+  }
+
+  function drawBrushLine(from, to) {
+    const mask = maskCanvasRef.current;
+    if (!mask || !from || !to) return;
+
+    const ctx = mask.getContext("2d");
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.lineWidth = Number(brushSize);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = tool === "eraser" ? "black" : "white";
+    ctx.stroke();
+    renderOverlay();
+  }
+
+  function selectColor(point) {
+    const image = imageRef.current;
+    const mask = maskCanvasRef.current;
+
+    if (!image || !mask || !mask.width) {
+      setMessage("Image selection area is not ready.");
+      return;
+    }
+
+    try {
+      const sourceCanvas = document.createElement("canvas");
+      sourceCanvas.width = image.naturalWidth;
+      sourceCanvas.height = image.naturalHeight;
+
+      const sourceCtx = sourceCanvas.getContext("2d", { willReadFrequently: true });
+      sourceCtx.drawImage(image, 0, 0);
+
+      const sourcePixels = sourceCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+      const index = (point.y * sourceCanvas.width + point.x) * 4;
+
+      const targetR = sourcePixels.data[index];
+      const targetG = sourcePixels.data[index + 1];
+      const targetB = sourcePixels.data[index + 2];
+
+      const toleranceSquared = Number(colorTolerance) ** 2;
+      const maskCtx = mask.getContext("2d");
+      const maskPixels = maskCtx.getImageData(0, 0, mask.width, mask.height);
+
+      let count = 0;
+
+      for (let i = 0; i < sourcePixels.data.length; i += 4) {
+        const dr = sourcePixels.data[i] - targetR;
+        const dg = sourcePixels.data[i + 1] - targetG;
+        const db = sourcePixels.data[i + 2] - targetB;
+
+        if (dr * dr + dg * dg + db * db <= toleranceSquared) {
+          maskPixels.data[i] = 255;
+          maskPixels.data[i + 1] = 255;
+          maskPixels.data[i + 2] = 255;
+          maskPixels.data[i + 3] = 255;
+          count++;
+        }
+      }
+
+      maskCtx.putImageData(maskPixels, 0, 0);
+      renderOverlay();
+
+      setMessage(count
+        ? `Smart Color Select selected ${count.toLocaleString()} pixels. Review the red selection before removing.`
+        : "No matching pixels found. Try increasing Color Tolerance.");
+    } catch (error) {
+      console.error(error);
+      setMessage("Color selection failed. Try Click Select.");
+    }
+  }
+
+  function handleFileChange(selectedFile) {
+    if (!selectedFile) return;
+
+    if (!selectedFile.type.startsWith("image/")) {
+      setMessage("Please select an image file.");
+      return;
+    }
+
+    if (preview) URL.revokeObjectURL(preview);
+
+    setFile(selectedFile);
+    setPreview(URL.createObjectURL(selectedFile));
+    setUploadedImage("");
+    setFilename("");
+    setHistory([]);
+    setHistoryIndex(0);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    resetTextStyle();
+    setMessage("");
+    setZoom(100);
+    setShowCompare(false);
+  }
+
+  async function handleUpload() {
+    if (!file) {
+      setMessage("Choose an image first.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Uploading image...");
+
+    try {
+      const result = await uploadImage(file);
+      if (!result?.filename) throw new Error(result?.error || "Upload failed.");
+
+      const imageUrl = getImageUrl(result.filename);
+
+      setFilename(result.filename);
+      setUploadedImage(imageUrl);
+      setHistory([{ filename: result.filename, url: imageUrl, label: "Original" }]);
+      setHistoryIndex(0);
+      setDetectedText([]);
+      setSelectedText(null);
+      setMessage("Image uploaded successfully.");
+    } catch (error) {
+      setMessage(error.message || "Image upload failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadMaskImage(maskUrl) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not load selection mask."));
+      image.src = apiUrl(maskUrl);
+    });
+  }
+
+  async function selectObject(point) {
+    if (!currentFilename || loading) return;
+
+    setLoading(true);
+    setMessage("Selecting object with AI...");
+
+    try {
+      const response = await fetch(`${API}/api/object-removal/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_filename: currentFilename,
+          point: [point.x, point.y],
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "AI selection failed.");
+
+      const maskUrl = result.mask_url ||
+        (result.mask_filename ? `/api/outputs/${encodeURIComponent(result.mask_filename)}` : "");
+
+      if (!maskUrl) throw new Error("The server did not return a selection mask.");
+
+      const maskImage = await loadMaskImage(maskUrl);
+      const maskCanvas = maskCanvasRef.current;
+      if (!maskCanvas) throw new Error("Selection canvas is not ready.");
+
+      const ctx = maskCanvas.getContext("2d");
+      const tempCanvas = document.createElement("canvas");
+      tempCanvas.width = maskCanvas.width;
+      tempCanvas.height = maskCanvas.height;
+      tempCanvas.getContext("2d").drawImage(maskImage, 0, 0, tempCanvas.width, tempCanvas.height);
+
+      const existing = ctx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+      const incoming = tempCanvas.getContext("2d").getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+
+      for (let i = 0; i < existing.data.length; i += 4) {
+        const value = existing.data[i] > 127 || incoming.data[i] > 127 ? 255 : 0;
+        existing.data[i] = value;
+        existing.data[i + 1] = value;
+        existing.data[i + 2] = value;
+        existing.data[i + 3] = 255;
+      }
+
+      ctx.putImageData(existing, 0, 0);
+      renderOverlay();
+      setMessage("Object selected. Refine the selection or remove it.");
+    } catch (error) {
+      setMessage(error.message || "Could not select that object.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handlePointerDown(event) {
+    if (!currentImage || loading) return;
+    const point = getImagePoint(event);
+    if (!point) return;
+
+    if (tool === "click" || tool === "color") {
+      clickPointRef.current = point;
+      return;
+    }
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drawingRef.current = true;
+    setDrawing(true);
+    lastPointRef.current = point;
+    drawBrushLine(point, point);
+  }
+
+  function handlePointerMove(event) {
+    if (!drawingRef.current || tool === "click" || tool === "color") return;
+    const point = getImagePoint(event);
+    if (!point) return;
+    drawBrushLine(lastPointRef.current, point);
+    lastPointRef.current = point;
+  }
+
+  async function handlePointerUp() {
+    if (clickPointRef.current) {
+      const point = clickPointRef.current;
+      clickPointRef.current = null;
+      if (tool === "click") await selectObject(point);
+      else if (tool === "color") selectColor(point);
+      return;
+    }
+
+    drawingRef.current = false;
+    setDrawing(false);
+    lastPointRef.current = null;
+  }
+
+  function undo() {
+    if (!canUndo) return;
+    setHistoryIndex((index) => index - 1);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    clearMask();
+    setMessage("Undid the last edit.");
+  }
+
+  function redo() {
+    if (!canRedo) return;
+    setHistoryIndex((index) => index + 1);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    clearMask();
+    setMessage("Restored the next edit.");
+  }
+
+  function resetSelection() {
+    clearMask();
+    setMessage("Selection cleared.");
+  }
+
+  function resetAll() {
+    if (!history.length) return;
+    setHistoryIndex(0);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    resetTextStyle();
+    clearMask();
+    setShowCompare(false);
+    setMessage("Image restored to its original version.");
+  }
+
+  async function addEditedVersion(result, label) {
+    const editedFilename = result.edited_filename || result.output_filename;
+    const editedUrl = result.edited_url || result.output_url ||
+      (editedFilename ? `/api/outputs/${encodeURIComponent(editedFilename)}` : "");
+
+    if (!editedFilename || !editedUrl) {
+      throw new Error("The backend did not return the edited image.");
+    }
+
+    const updatedHistory = history.slice(0, historyIndex + 1);
+    updatedHistory.push({
+      filename: editedFilename,
+      url: apiUrl(editedUrl),
+      label: `${label} ${historyIndex + 1}`,
+    });
+
+    setHistory(updatedHistory);
+    setHistoryIndex(updatedHistory.length - 1);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    setShowCompare(false);
+  }
+
+  async function removeObject() {
+    const maskCanvas = maskCanvasRef.current;
+    if (!currentFilename || !maskCanvas) {
+      setMessage("Upload an image first.");
+      return;
+    }
+
+    const pixels = maskCanvas.getContext("2d").getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+    let selectedPixels = 0;
+
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i] > 127) selectedPixels++;
+    }
+
+    if (!selectedPixels) {
+      setMessage("Select an object first using Click Select, Smart Color Select, or Brush.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Removing object. Please wait...");
+
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        maskCanvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not prepare selection mask.")), "image/png");
+      });
+
+      const formData = new FormData();
+      formData.append("source_filename", currentFilename);
+      formData.append("mask", blob, "selection.png");
+
+      const response = await fetch(`${API}/api/object-removal/apply`, {
+        method: "POST",
+        body: formData,
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Object removal failed.");
+
+      await addEditedVersion(result, "Edit");
+      clearMask();
+      setMessage("Object removed successfully. You can select another object.");
+    } catch (error) {
+      setMessage(error.message || "Object removal failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function detectText() {
+    if (!currentFilename) {
+      setMessage("Upload an image first.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Detecting text...");
+
+    try {
+      const response = await fetch(`${API}/api/preservation/detect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: currentFilename }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Text detection failed.");
+
+      const regions = result.detected_text || result.results || [];
+      setDetectedText(regions);
+      setSelectedText(null);
+      setReplacement("");
+      setMessage(`Text detection completed. Found ${regions.length} regions.`);
+    } catch (error) {
+      setMessage(error.message || "Text detection failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function applyReplacement() {
+    if (!currentFilename || !selectedText) {
+      setMessage("Select a detected text region first.");
+      return;
+    }
+
+    if (!replacement.trim()) {
+      setMessage("Enter the replacement text.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Removing old text and applying your selected style...");
+
+    try {
+      const response = await fetch(`${API}/api/preservation/replace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: currentFilename,
+          replacement_text: replacement.trim(),
+          x: selectedText.x,
+          y: selectedText.y,
+          width: selectedText.width,
+          height: selectedText.height,
+          ...textStyle,
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Text replacement failed.");
+
+      await addEditedVersion(result, "Text Edit");
+      setMessage("Text replaced successfully using your selected style.");
+    } catch (error) {
+      setMessage(error.message || "Text replacement failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handleDownload(url = currentImage, name = currentFilename) {
+    if (!url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name || "image.png";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function changeImage() {
+    if (preview) URL.revokeObjectURL(preview);
+    setFile(null);
+    setPreview("");
+    setUploadedImage("");
+    setFilename("");
+    setHistory([]);
+    setHistoryIndex(0);
+    setDetectedText([]);
+    setSelectedText(null);
+    setReplacement("");
+    resetTextStyle();
+    setImageDimensions({ width: 0, height: 0 });
+    setShowCompare(false);
+    clearMask();
+    setMessage("Choose another image to begin.");
+  }
+
+  function selectTextRegion(item) {
+    setSelectedText(item);
+    setReplacement(item.text || "");
+    resetTextStyle();
+    setMessage("Text region selected. Enter replacement text and choose its style.");
+  }
+
+  function renderDetectedBoxes() {
+    if (!imageDimensions.width || !imageDimensions.height) return null;
+
+    return detectedText.map((item, index) => {
+      const left = (Number(item.x || 0) / imageDimensions.width) * 100;
+      const top = (Number(item.y || 0) / imageDimensions.height) * 100;
+      const width = (Number(item.width || 0) / imageDimensions.width) * 100;
+      const height = (Number(item.height || 0) / imageDimensions.height) * 100;
+      const isSelected = selectedText === item;
+
+      return (
+        <button
+          key={index}
+          type="button"
+          className={`text-region ${isSelected ? "selected" : ""}`}
+          title={item.text || "Detected text"}
+          onClick={() => selectTextRegion(item)}
+          style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
+        >
+          <span>{index + 1}</span>
+        </button>
+      );
+    });
+  }
+
+  function getPreviewStyle() {
+    const style = {
+      fontFamily: `"${textStyle.font_family}", Arial, sans-serif`,
+      fontSize: `${textStyle.font_size > 0 ? textStyle.font_size : 30}px`,
+      color: textStyle.font_color,
+      fontWeight: textStyle.font_weight === "extra-bold" ? 900 : textStyle.font_weight,
+      fontStyle: textStyle.font_style,
+      textAlign: textStyle.text_align,
+      letterSpacing: `${textStyle.letter_spacing}px`,
+      transform: `scaleY(${textStyle.vertical_scale / 100})`,
+      transformOrigin: "center center",
+    };
+
+    if (textStyle.text_effect === "outline") {
+      style.WebkitTextStroke = `${textStyle.outline_width}px ${textStyle.outline_color}`;
+      style.paintOrder = "stroke fill";
+    } else if (textStyle.text_effect === "shadow") {
+      style.textShadow = `2px 2px ${textStyle.shadow_blur}px ${textStyle.shadow_color}`;
+    }
+
+    return style;
+  }
+
+  return (
+    <div className="app">
+      <nav className="navbar">
+        <div className="brand">
+          <span className="brand-icon">✦</span>
+          <span>PixelMind</span>
+        </div>
+        <span className="nav-label">AI IMAGE EDITOR</span>
+      </nav>
+
+      <main className="main-content">
+        <section className="hero-section">
+          <p className="eyebrow">AI POWERED IMAGE EDITING</p>
+          <h1>Make your images better.</h1>
+          <p>Remove unwanted objects and replace text in one simple workspace.</p>
+        </section>
+
+        <section className="editor-card">
+          <div className="editor-heading">
+            <div>
+              <span className="step-label">UNIFIED IMAGE WORKSPACE</span>
+              <h2>Edit your image</h2>
+              <p>Choose a tool, select an area, and make your changes.</p>
+            </div>
+            {currentImage && (
+              <button className="remove-button" onClick={changeImage} disabled={loading}>
+                Change Image
+              </button>
+            )}
+          </div>
+
+          {!currentImage && (
+            <div
+              className="upload-area"
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault();
+                handleFileChange(event.dataTransfer.files?.[0]);
+              }}
+            >
+              {preview && (
+                <img className="preview-image" src={preview} alt="Selected preview" />
+              )}
+
+              <div className="upload-placeholder">
+                <div className="upload-icon">＋</div>
+                <h3>Upload your image</h3>
+                <p>Drag and drop an image here, or browse your files.</p>
+                <label className="browse-button">
+                  Browse Image
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(event) => handleFileChange(event.target.files?.[0])}
+                  />
+                </label>
+                {file && <p className="file-details">Selected: {file.name}</p>}
+                <button className="upload-button" onClick={handleUpload} disabled={!file || loading}>
+                  {loading ? "Uploading..." : "Upload Image"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {currentImage && (
+            <>
+              <div className="unified-toolbar">
+                <div className="tool-group">
+                  <span className="toolbar-label">OBJECT TOOLS</span>
+                  <div className="tool-buttons">
+                    <button className={`mode-button ${tool === "click" ? "active" : ""}`} onClick={() => setTool("click")}>
+                      ✦ Click Select
+                    </button>
+                    <button className={`mode-button ${tool === "color" ? "active" : ""}`} onClick={() => setTool("color")}>
+                      🎨 Smart Color
+                    </button>
+                    <button className={`mode-button ${tool === "brush" ? "active" : ""}`} onClick={() => setTool("brush")}>
+                      Brush
+                    </button>
+                    <button className={`mode-button ${tool === "eraser" ? "active" : ""}`} onClick={() => setTool("eraser")}>
+                      Eraser
+                    </button>
+                  </div>
+                </div>
+
+                <div className="tool-group text-tool-group">
+                  <span className="toolbar-label">TEXT TOOLS</span>
+                  <div className="tool-buttons">
+                    <button className={`mode-button ${tool === "text" ? "active" : ""}`} onClick={() => setTool("text")}>
+                      T Text Select
+                    </button>
+                    <button className="detect-button compact-button" onClick={detectText} disabled={loading}>
+                      {loading ? "Detecting..." : "Detect Text"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {tool !== "text" && (
+                <div className="tool-settings">
+                  {(tool === "brush" || tool === "eraser") && (
+                    <label>
+                      Brush size: <strong>{brushSize}px</strong>
+                      <input type="range" min="5" max="100" value={brushSize} onChange={(event) => setBrushSize(Number(event.target.value))} />
+                    </label>
+                  )}
+                  {tool === "color" && (
+                    <label>
+                      Color tolerance: <strong>{colorTolerance}</strong>
+                      <input type="range" min="30" max="180" step="5" value={colorTolerance} onChange={(event) => setColorTolerance(Number(event.target.value))} />
+                    </label>
+                  )}
+                  <label>
+                    Zoom: <strong>{zoom}%</strong>
+                    <input type="range" min="100" max="300" step="10" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} />
+                  </label>
+                </div>
+              )}
+
+              <p className="tool-instructions">
+                {tool === "click" && "Click the object you want the AI to select."}
+                {tool === "color" && "Click a colour to select matching pixels across the image."}
+                {tool === "brush" && "Draw over areas to add them to the selection."}
+                {tool === "eraser" && "Draw over selected areas to remove them from the selection."}
+                {tool === "text" && "Click Detect Text, then click a highlighted text region to edit it."}
+              </p>
+
+              <div className="workspace-heading">
+                <div>
+                  <h3>Image Canvas</h3>
+                  <p>{currentVersion?.label || "Original"} · {imageDimensions.width || "—"} × {imageDimensions.height || "—"}</p>
+                </div>
+                <span className="preservation-tag">{tool === "text" ? "TEXT MODE" : "OBJECT MODE"}</span>
+              </div>
+
+              <div className="canvas-viewport">
+                <div className="canvas-inner" style={{ width: `${zoom}%` }}>
+                  <div className="image-with-boxes">
+                    <img
+                      ref={imageRef}
+                      src={currentImage}
+                      alt="Image being edited"
+                      crossOrigin="anonymous"
+                      onLoad={prepareCanvases}
+                      draggable="false"
+                    />
+
+                    <canvas ref={overlayCanvasRef} className="selection-overlay" />
+
+                    {tool !== "text" && (
+                      <canvas
+                        onPointerDown={handlePointerDown}
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerUp}
+                        onPointerCancel={handlePointerUp}
+                        className="selection-input"
+                        style={{
+                          cursor: tool === "click" || tool === "color" ? "crosshair" : tool === "eraser" ? "not-allowed" : "cell",
+                        }}
+                      />
+                    )}
+
+                    {tool === "text" && renderDetectedBoxes()}
+                  </div>
+                </div>
+              </div>
+
+              <canvas ref={maskCanvasRef} style={{ display: "none" }} />
+
+              {tool === "text" && (
+                <div className="text-edit-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h3>Text Replacement</h3>
+                      <p>{selectedText ? `Selected: ${selectedText.text || "Text region"}` : "Select a highlighted text region on the image."}</p>
+                    </div>
+                    <span className="preservation-tag">OCR</span>
+                  </div>
+
+                  {detectedText.length > 0 && (
+                    <div className="detected-list">
+                      {detectedText.map((item, index) => (
+                        <button
+                          key={index}
+                          className={`detected-item ${selectedText === item ? "chosen" : ""}`}
+                          onClick={() => selectTextRegion(item)}
+                        >
+                          <span className="region-number">{index + 1}</span>
+                          <span className="region-text">{item.text || "Detected text"}</span>
+                          <span className="region-confidence">
+                            {item.confidence != null ? `${Math.round(item.confidence)}%` : ""}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {selectedText && (
+                    <>
+                      <div className="inline-replacement">
+                        <label htmlFor="replacement-input">Replacement text</label>
+                        <input
+                          id="replacement-input"
+                          value={replacement}
+                          onChange={(event) => setReplacement(event.target.value)}
+                          placeholder="Type replacement text..."
+                          disabled={loading}
+                        />
+                      </div>
+
+                      <div className="style-editor">
+                        <div className="style-editor-heading">
+                          <div>
+                            <h3>Text Style Editor</h3>
+                            <p>Choose how your replacement text should look.</p>
+                          </div>
+                          <button className="remove-button" onClick={resetTextStyle} disabled={loading}>
+                            Reset Style
+                          </button>
+                        </div>
+
+                        <div className="style-controls-grid">
+                          <label className="style-field">
+                            <span>Font family</span>
+                            <select
+                              value={textStyle.font_family}
+                              onChange={(event) => updateTextStyle("font_family", event.target.value)}
+                              disabled={loading}
+                            >
+                              {FONT_OPTIONS.map((font) => (
+                                <option key={font} value={font}>{font}</option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Font size (px)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="300"
+                              value={textStyle.font_size}
+                              onChange={(event) => updateTextStyle("font_size", Math.max(0, Math.min(300, Number(event.target.value) || 0)))}
+                              disabled={loading}
+                            />
+                            <small>0 = automatically fit inside the detected region.</small>
+                          </label>
+
+                          <label className="style-field color-field">
+                            <span>Font colour</span>
+                            <div className="color-input-wrap">
+                              <input
+                                type="color"
+                                value={textStyle.font_color}
+                                onChange={(event) => updateTextStyle("font_color", event.target.value)}
+                                disabled={loading}
+                              />
+                              <code>{textStyle.font_color.toUpperCase()}</code>
+                            </div>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Font weight</span>
+                            <select
+                              value={textStyle.font_weight}
+                              onChange={(event) => updateTextStyle("font_weight", event.target.value)}
+                              disabled={loading}
+                            >
+                              <option value="normal">Normal</option>
+                              <option value="bold">Bold</option>
+                              <option value="extra-bold">Extra Bold</option>
+                            </select>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Font style</span>
+                            <select
+                              value={textStyle.font_style}
+                              onChange={(event) => updateTextStyle("font_style", event.target.value)}
+                              disabled={loading}
+                            >
+                              <option value="normal">Normal</option>
+                              <option value="italic">Italic</option>
+                              <option value="oblique">Oblique</option>
+                            </select>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Text alignment</span>
+                            <select
+                              value={textStyle.text_align}
+                              onChange={(event) => updateTextStyle("text_align", event.target.value)}
+                              disabled={loading}
+                            >
+                              <option value="left">Left</option>
+                              <option value="center">Center</option>
+                              <option value="right">Right</option>
+                            </select>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Letter spacing: {textStyle.letter_spacing}px</span>
+                            <input
+                              type="range"
+                              min="-5"
+                              max="30"
+                              step="1"
+                              value={textStyle.letter_spacing}
+                              onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))}
+                              disabled={loading}
+                            />
+                          </label>
+
+                          <label className="style-field">
+                            <span>Letter height: {textStyle.vertical_scale}%</span>
+                            <input
+                              type="range"
+                              min="50"
+                              max="200"
+                              step="5"
+                              value={textStyle.vertical_scale}
+                              onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))}
+                              disabled={loading}
+                            />
+                            <small>100% is normal. Increase to make letters taller without making them thicker.</small>
+                          </label>
+
+                          <label className="style-field">
+                            <span>Text effect</span>
+                            <select
+                              value={textStyle.text_effect}
+                              onChange={(event) => updateTextStyle("text_effect", event.target.value)}
+                              disabled={loading}
+                            >
+                              <option value="none">None</option>
+                              <option value="outline">Outline</option>
+                              <option value="shadow">Shadow</option>
+                            </select>
+                          </label>
+
+                          {textStyle.text_effect === "outline" && (
+                            <>
+                              <label className="style-field color-field">
+                                <span>Outline colour</span>
+                                <div className="color-input-wrap">
+                                  <input
+                                    type="color"
+                                    value={textStyle.outline_color}
+                                    onChange={(event) => updateTextStyle("outline_color", event.target.value)}
+                                    disabled={loading}
+                                  />
+                                  <code>{textStyle.outline_color.toUpperCase()}</code>
+                                </div>
+                              </label>
+                              <label className="style-field">
+                                <span>Outline width: {textStyle.outline_width}px</span>
+                                <input
+                                  type="range"
+                                  min="1"
+                                  max="8"
+                                  value={textStyle.outline_width}
+                                  onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))}
+                                  disabled={loading}
+                                />
+                              </label>
+                            </>
+                          )}
+
+                          {textStyle.text_effect === "shadow" && (
+                            <>
+                              <label className="style-field color-field">
+                                <span>Shadow colour</span>
+                                <div className="color-input-wrap">
+                                  <input
+                                    type="color"
+                                    value={textStyle.shadow_color}
+                                    onChange={(event) => updateTextStyle("shadow_color", event.target.value)}
+                                    disabled={loading}
+                                  />
+                                  <code>{textStyle.shadow_color.toUpperCase()}</code>
+                                </div>
+                              </label>
+                              <label className="style-field">
+                                <span>Shadow blur: {textStyle.shadow_blur}px</span>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max="15"
+                                  value={textStyle.shadow_blur}
+                                  onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))}
+                                  disabled={loading}
+                                />
+                              </label>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="live-preview-section">
+                          <div className="live-preview-heading">
+                            <h4>Live Preview</h4>
+                            <span>Approximate preview</span>
+                          </div>
+                          <div className="live-preview-box">
+                            <div className="live-preview-text" style={getPreviewStyle()}>
+                              {replacement || "Your replacement text"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          className="detect-button apply-text-button"
+                          onClick={applyReplacement}
+                          disabled={loading || !replacement.trim()}
+                        >
+                          {loading ? "Applying..." : "Remove Old Text & Apply New Style"}
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {!detectedText.length && (
+                    <p className="image-hint">No text regions yet. Click Detect Text to scan the current image.</p>
+                  )}
+                </div>
+              )}
+
+              {tool !== "text" && (
+                <div className="action-buttons">
+                  <button className="detect-button" onClick={removeObject} disabled={loading}>
+                    {loading ? "Processing..." : "Remove Selected Object"}
+                  </button>
+                  <button className="remove-button" onClick={resetSelection} disabled={loading}>
+                    Clear Selection
+                  </button>
+                </div>
+              )}
+
+              <div className="action-buttons history-actions">
+                <button className="remove-button" onClick={undo} disabled={!canUndo || loading}>↶ Undo</button>
+                <button className="remove-button" onClick={redo} disabled={!canRedo || loading}>↷ Redo</button>
+                <button className="remove-button" onClick={resetAll} disabled={!canUndo || loading}>Reset Original</button>
+                {historyIndex > 0 && (
+                  <button className="download-button" onClick={() => handleDownload()}>Download Edited</button>
+                )}
+              </div>
+
+              {historyIndex > 0 && (
+                <div className="comparison-panel">
+                  <button className="remove-button" onClick={() => setShowCompare((value) => !value)}>
+                    {showCompare ? "Hide Comparison" : "Compare Original & Edited"}
+                  </button>
+
+                  {showCompare && (
+                    <div className="comparison-images">
+                      <div className="image-comparison">
+                        <img src={originalImage} alt="Original" />
+                        <img
+                          src={currentImage}
+                          alt="Edited comparison"
+                          style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }}
+                        />
+                        <div className="comparison-divider" style={{ left: `${compareValue}%` }} />
+                      </div>
+                      <label>
+                        Move slider to compare
+                        <input type="range" min="0" max="100" value={compareValue} onChange={(event) => setCompareValue(Number(event.target.value))} />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="original-download">
+                <button className="download-button" onClick={() => handleDownload()}>
+                  Download Current Image
+                </button>
+              </div>
+            </>
+          )}
+
+          {message && <p className="status-message" role="status">{message}</p>}
+        </section>
+
+        <section className="features">
+          <h2>Everything in one workspace</h2>
+          <div className="feature-grid">
+            <div className="feature-card">
+              <span>✦</span>
+              <h3>AI Object Selection</h3>
+              <p>Click an object to select it with MobileSAM.</p>
+            </div>
+            <div className="feature-card">
+              <span>🎨</span>
+              <h3>Smart Color Selection</h3>
+              <p>Select matching colours without manually painting every pixel.</p>
+            </div>
+            <div className="feature-card">
+              <span>⌁</span>
+              <h3>Precise Refinement</h3>
+              <p>Use brush and eraser tools to refine the selection.</p>
+            </div>
+            <div className="feature-card">
+              <span>T</span>
+              <h3>Manual Text Styling</h3>
+              <p>Choose fonts, colours, spacing, alignment, letter height, and text effects.</p>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="footer">PixelMind — AI Image Editing</footer>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+@"
+cache/
+outputs/
+uploads/
+models/
+__pycache__/
+*.pyc
+node_modules/
+frontend/dist/
+.env
+.venv/
+venv/
+"@ | Set-Content .gitignore
+*.bak
