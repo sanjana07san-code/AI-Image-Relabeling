@@ -985,3 +985,32 @@ footer {
     letter-spacing: 1px;
   }
 }
+.inline-image-editor {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 150px;
+}
+
+.inline-image-editor input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 2px solid #6366f1;
+  border-radius: 4px;
+  padding: 5px;
+  background: white;
+  color: #111827;
+  font-size: 14px;
+  outline: none;
+}
+
+.inline-image-editor button {
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 9px;
+  background: #6366f1;
+  color: white;
+  cursor: pointer;
+  font-size: 16px;
+}

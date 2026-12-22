@@ -223,11 +223,6 @@ def is_valid_ocr_word(word, confidence, width, height):
 
 
 def recognize_text_crop(crop):
-    """
-    Recognize the text inside an EasyOCR-detected region.
-    Tesseract is used for a second recognition pass.
-    """
-
     try:
         variants = create_ocr_variants(crop)
         candidates = []
@@ -375,11 +370,6 @@ def remove_duplicate_detections(detections):
 
 
 def run_ocr_passes(image):
-    """
-    EasyOCR detects text regions.
-    Tesseract performs a second recognition pass on each region.
-    """
-
     reader = load_easyocr_reader()
 
     image_width, image_height = image.size
@@ -474,6 +464,10 @@ def run_ocr_passes(image):
         ):
             alternatives.append(easyocr_text)
 
+        original_color = estimate_text_color(
+            image, x, y, width, height
+        )
+
         detections.append({
             "text": recognized_text,
             "x": x,
@@ -483,7 +477,8 @@ def run_ocr_passes(image):
             "confidence": round(float(confidence), 2),
             "alternatives": alternatives,
             "needs_review": float(confidence) < 55,
-            "easyocr_text": easyocr_text
+            "easyocr_text": easyocr_text,
+            "original_color": "#{:02X}{:02X}{:02X}".format(*original_color)
         })
 
     return remove_duplicate_detections(detections)
@@ -731,14 +726,35 @@ def parse_hex_color(value, fallback):
 def estimate_text_color(image, x, y, width, height):
     crop = image.crop(
         (x, y, x + width, y + height)
-    ).convert("L")
+    ).convert("RGB")
 
-    gray = np.array(crop)
+    pixels = np.array(crop, dtype=np.uint8)
 
-    if gray.size == 0:
-        return (255, 255, 255)
+    if pixels.size == 0:
+        return (0, 0, 0)
 
-    return (0, 0, 0) if float(np.mean(gray)) >= 128 else (255, 255, 255)
+    gray = np.array(crop.convert("L"), dtype=np.uint8)
+
+    background = float(np.median(gray))
+    difference = np.abs(gray.astype(np.float32) - background)
+
+    threshold = max(18, float(np.percentile(difference, 65)))
+    mask = difference >= threshold
+
+    if not np.any(mask):
+        return (0, 0, 0)
+
+    text_pixels = pixels[mask]
+
+    quantized = (text_pixels // 16) * 16
+    colors, counts = np.unique(
+        quantized,
+        axis=0,
+        return_counts=True
+    )
+
+    dominant = colors[int(np.argmax(counts))]
+    return tuple(int(min(255, value + 8)) for value in dominant)
 
 
 def measure_tracked_line(draw, text, font, letter_spacing):
@@ -815,11 +831,6 @@ def draw_styled_text(
     font_weight,
     vertical_scale=100
 ):
-    """
-    Draw replacement text inside the selected region.
-    Vertical scaling changes letter height without changing width.
-    """
-
     x, y, box_width, box_height = box
 
     vertical_scale = max(50, min(200, int(vertical_scale)))
@@ -988,7 +999,6 @@ def draw_styled_text(
             stroke_fill
         )
 
-    # Stretch only the rendered text vertically.
     if vertical_scale != 100:
         alpha = text_layer.getchannel("A")
         bbox = alpha.getbbox()
@@ -1015,7 +1025,6 @@ def draw_styled_text(
             paste_x = bbox[0]
             paste_y = y + (box_height - new_height) // 2
 
-            # Clip the scaled text to the image boundaries.
             destination_x1 = max(0, paste_x)
             destination_y1 = max(0, paste_y)
             destination_x2 = min(image.width, paste_x + text_crop.width)
@@ -1040,6 +1049,136 @@ def draw_styled_text(
         image.convert("RGBA"),
         text_layer
     ).convert("RGB")
+
+
+# ==================================================
+# AUTOMATIC FONT ESTIMATION FOR INLINE EDITING
+# ==================================================
+
+def estimate_matching_font(original, x, y, width, height):
+    crop = original.crop(
+        (x, y, x + width, y + height)
+    ).convert("RGB")
+
+    ocr_result = recognize_text_crop(crop)
+
+    if not ocr_result or not ocr_result.get("text"):
+        return "Arial", "normal", "normal", max(8, int(height * 0.85))
+
+    original_text = ocr_result["text"].strip()
+
+    try:
+        ocr_data = pytesseract.image_to_data(
+            crop,
+            lang="eng",
+            config="--oem 3 --psm 7",
+            output_type=pytesseract.Output.DICT
+        )
+
+        text_boxes = []
+
+        for index, word in enumerate(ocr_data["text"]):
+            word = str(word).strip()
+
+            if not word:
+                continue
+
+            try:
+                confidence = float(ocr_data["conf"][index])
+            except (ValueError, TypeError):
+                continue
+
+            if confidence < 0:
+                continue
+
+            left = int(ocr_data["left"][index])
+            top = int(ocr_data["top"][index])
+            right = left + int(ocr_data["width"][index])
+            bottom = top + int(ocr_data["height"][index])
+
+            text_boxes.append((left, top, right, bottom))
+
+        if text_boxes:
+            text_left = min(box[0] for box in text_boxes)
+            text_top = min(box[1] for box in text_boxes)
+            text_right = max(box[2] for box in text_boxes)
+            text_bottom = max(box[3] for box in text_boxes)
+
+            measured_width = max(1, text_right - text_left)
+            measured_height = max(1, text_bottom - text_top)
+        else:
+            measured_width = max(1, int(width * 0.85))
+            measured_height = max(1, int(height * 0.70))
+
+    except Exception:
+        measured_width = max(1, int(width * 0.85))
+        measured_height = max(1, int(height * 0.70))
+
+    measure_image = Image.new("RGB", (1, 1))
+    draw = ImageDraw.Draw(measure_image)
+
+    font_candidates = []
+
+    for family in FONT_FILES:
+        for weight in ("normal", "bold"):
+            for style in ("normal", "italic"):
+                best_size = max(8, min(300, int(measured_height * 1.25)))
+
+                for size in range(
+                    max(8, best_size - 8),
+                    min(300, best_size + 9)
+                ):
+                    candidate = get_replacement_font(
+                        family,
+                        weight,
+                        style,
+                        size
+                    )
+
+                    bbox = draw.textbbox(
+                        (0, 0),
+                        original_text,
+                        font=candidate
+                    )
+
+                    candidate_width = max(1, bbox[2] - bbox[0])
+                    candidate_height = max(1, bbox[3] - bbox[1])
+
+                    width_difference = abs(
+                        candidate_width - measured_width
+                    ) / measured_width
+
+                    height_difference = abs(
+                        candidate_height - measured_height
+                    ) / measured_height
+
+                    score = (
+                        width_difference * 0.55
+                        + height_difference * 0.45
+                    )
+
+                    font_candidates.append({
+                        "score": score,
+                        "family": family,
+                        "weight": weight,
+                        "style": style,
+                        "size": size
+                    })
+
+    if not font_candidates:
+        return "Arial", "normal", "normal", max(8, int(height * 0.85))
+
+    best = min(
+        font_candidates,
+        key=lambda item: item["score"]
+    )
+
+    return (
+        best["family"],
+        best["weight"],
+        best["style"],
+        best["size"]
+    )
 
 
 # ==================================================
@@ -1271,7 +1410,6 @@ def replace_text():
             (0, 0, 0)
         )
 
-        # Create a slightly expanded mask around the old text.
         padding_x = max(3, int(box_width * 0.06))
         padding_y = max(3, int(box_height * 0.18))
 
@@ -1288,7 +1426,6 @@ def replace_text():
             fill=255
         )
 
-        # Remove the original text with LaMa.
         lama = load_lama()
 
         print("Removing old text with LaMa...")
@@ -1410,6 +1547,185 @@ def replace_text():
 
         return jsonify({
             "error": "Text replacement failed",
+            "details": str(error)
+        }), 500
+
+
+# ==================================================
+# INLINE TEXT EDITING AND MOVING
+# ==================================================
+
+@app.route("/api/preservation/inline-edit", methods=["POST"])
+def inline_edit_text():
+    data = request.get_json(silent=True) or {}
+
+    filename = data.get("filename") or data.get("source_filename")
+    replacement_text = str(data.get("replacement_text", "")).strip()
+
+    if not filename:
+        return jsonify({"error": "Image filename is required"}), 400
+
+    if not replacement_text:
+        return jsonify({"error": "Text cannot be empty"}), 400
+
+    try:
+        x = int(data.get("x"))
+        y = int(data.get("y"))
+        width = int(data.get("width"))
+        height = int(data.get("height"))
+        target_x = int(data.get("target_x", x))
+        target_y = int(data.get("target_y", y))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid text coordinates"}), 400
+
+    if width <= 0 or height <= 0:
+        return jsonify({"error": "Invalid text region dimensions"}), 400
+
+    file_path = get_safe_source_path(filename)
+
+    if not file_path:
+        return jsonify({"error": "Working image not found"}), 404
+
+    try:
+        with Image.open(file_path) as source:
+            original = source.convert("RGB")
+
+        image_width, image_height = original.size
+
+        if (
+            x < 0 or y < 0
+            or x + width > image_width
+            or y + height > image_height
+            or target_x < 0 or target_y < 0
+            or target_x >= image_width
+            or target_y >= image_height
+        ):
+            return jsonify({"error": "Text region is outside the image"}), 400
+
+        target_width = min(width, image_width - target_x)
+        target_height = min(height, image_height - target_y)
+
+        fallback_color = estimate_text_color(
+            original,
+            x,
+            y,
+            width,
+            height
+        )
+
+        text_color = parse_hex_color(
+            data.get("font_color"),
+            fallback_color
+        )
+
+        requested_family = data.get("font_family")
+        requested_weight = data.get("font_weight")
+        requested_style = data.get("font_style")
+
+        if (
+            requested_family in FONT_FILES
+            and requested_weight in ("normal", "bold", "extra-bold")
+            and requested_style in ("normal", "italic", "oblique")
+        ):
+            font_family = requested_family
+            font_weight = requested_weight
+            font_style = requested_style
+            font_size = max(8, min(300, int(height * 0.85)))
+            detection_method = "user-selected"
+        else:
+            (
+                font_family,
+                font_weight,
+                font_style,
+                font_size
+            ) = estimate_matching_font(
+                original,
+                x,
+                y,
+                width,
+                height
+            )
+
+            detection_method = "automatic-estimation"
+
+        padding_x = max(3, int(width * 0.08))
+        padding_y = max(3, int(height * 0.20))
+
+        mask = Image.new("L", original.size, 0)
+        mask_draw = ImageDraw.Draw(mask)
+
+        mask_draw.rectangle(
+            (
+                max(0, x - padding_x),
+                max(0, y - padding_y),
+                min(image_width - 1, x + width + padding_x),
+                min(image_height - 1, y + height + padding_y)
+            ),
+            fill=255
+        )
+
+        lama = load_lama()
+
+        print("Removing original text for inline editing...")
+
+        with lama_lock:
+            cleaned_image = lama(original, mask)
+
+        cleaned_image = cleaned_image.convert("RGB")
+
+        font = get_replacement_font(
+            font_family,
+            font_weight,
+            font_style,
+            font_size
+        )
+
+        cleaned_image = draw_styled_text(
+            image=cleaned_image,
+            text=replacement_text,
+            box=(target_x, target_y, target_width, target_height),
+            font=font,
+            text_color=text_color,
+            text_align="left",
+            letter_spacing=0,
+            text_effect="none",
+            outline_color=(255, 255, 255),
+            outline_width=1,
+            shadow_color=(0, 0, 0),
+            shadow_blur=0,
+            font_weight=font_weight,
+            vertical_scale=100
+        )
+
+        output_filename = f"edited_{uuid.uuid4().hex}.png"
+        output_path = os.path.join(OUTPUT_FOLDER, output_filename)
+
+        cleaned_image.save(output_path, format="PNG")
+
+        output_url = f"/api/outputs/{output_filename}"
+
+        return jsonify({
+            "status": "success",
+            "message": "Inline text edit completed",
+            "source_filename": filename,
+            "edited_filename": output_filename,
+            "edited_url": output_url,
+            "output_filename": output_filename,
+            "output_url": output_url,
+            "applied_style": {
+                "font_family": font_family,
+                "font_weight": font_weight,
+                "font_style": font_style,
+                "font_size": font_size,
+                "detection_method": detection_method
+            }
+        })
+
+    except Exception as error:
+        app.logger.exception("Inline text editing failed")
+
+        return jsonify({
+            "error": "Inline text editing failed",
             "details": str(error)
         }), 500
 

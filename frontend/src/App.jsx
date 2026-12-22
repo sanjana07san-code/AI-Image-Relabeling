@@ -6,17 +6,9 @@ import "./App.css";
 const API = "http://127.0.0.1:5000";
 
 const FONT_OPTIONS = [
-  "Arial",
-  "Calibri",
-  "Georgia",
-  "Times New Roman",
-  "Verdana",
-  "Impact",
-  "Comic Sans MS",
-  "Papyrus",
-  "Gabriola",
-  "Brush Script MT",
-  "Chiller",
+  "Arial", "Calibri", "Georgia", "Times New Roman", "Verdana",
+  "Impact", "Comic Sans MS", "Papyrus", "Gabriola",
+  "Brush Script MT", "Chiller",
 ];
 
 function apiUrl(path) {
@@ -61,6 +53,7 @@ export default function App() {
   const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
   const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
 
+  const [inlineEditor, setInlineEditor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [compareValue, setCompareValue] = useState(50);
@@ -73,6 +66,8 @@ export default function App() {
   const drawingRef = useRef(false);
   const lastPointRef = useRef(null);
   const clickPointRef = useRef(null);
+  const textDragRef = useRef(null);
+  const inlineInputRef = useRef(null);
 
   const currentVersion = history[historyIndex] || null;
   const currentImage = currentVersion?.url || uploadedImage;
@@ -88,11 +83,14 @@ export default function App() {
     };
   }, [preview]);
 
+  useEffect(() => {
+    if (inlineEditor) {
+      requestAnimationFrame(() => inlineInputRef.current?.focus());
+    }
+  }, [inlineEditor]);
+
   function updateTextStyle(key, value) {
-    setTextStyle((previous) => ({
-      ...previous,
-      [key]: value,
-    }));
+    setTextStyle((previous) => ({ ...previous, [key]: value }));
   }
 
   function resetTextStyle() {
@@ -268,6 +266,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     resetTextStyle();
     setMessage("");
     setZoom(100);
@@ -414,6 +413,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     clearMask();
     setMessage("Undid the last edit.");
   }
@@ -424,6 +424,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     clearMask();
     setMessage("Restored the next edit.");
   }
@@ -439,6 +440,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     resetTextStyle();
     clearMask();
     setShowCompare(false);
@@ -466,6 +468,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     setShowCompare(false);
   }
 
@@ -541,6 +544,7 @@ export default function App() {
       setDetectedText(regions);
       setSelectedText(null);
       setReplacement("");
+      setInlineEditor(null);
       setMessage(`Text detection completed. Found ${regions.length} regions.`);
     } catch (error) {
       setMessage(error.message || "Text detection failed.");
@@ -590,6 +594,198 @@ export default function App() {
     }
   }
 
+  function selectTextRegion(item) {
+    setSelectedText(item);
+    setReplacement(item.text || "");
+
+    setTextStyle((previous) => ({
+      ...previous,
+      font_color: item.original_color || previous.font_color,
+      font_size: 0,
+    }));
+
+    setMessage("Text selected. You can use inline editing or the style editor.");
+  }
+
+  function openInlineEditor(item) {
+    if (loading) return;
+
+    selectTextRegion(item);
+
+    setInlineEditor({
+      item,
+      text: item.text || "",
+      targetX: Number(item.x),
+      targetY: Number(item.y),
+    });
+
+    setMessage("Edit the text directly. Press Enter to apply.");
+  }
+
+  function handleTextDragStart(event, item) {
+    if (loading || inlineEditor) return;
+
+    const point = getImagePoint(event);
+    if (!point) return;
+
+    textDragRef.current = {
+      item,
+      startX: point.x,
+      startY: point.y,
+      originalX: Number(item.x),
+      originalY: Number(item.y),
+      targetX: Number(item.x),
+      targetY: Number(item.y),
+      moved: false,
+    };
+
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function handleTextDragMove(event) {
+    const drag = textDragRef.current;
+    if (!drag) return;
+
+    const point = getImagePoint(event);
+    if (!point) return;
+
+    const dx = point.x - drag.startX;
+    const dy = point.y - drag.startY;
+
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+      drag.moved = true;
+    }
+
+    if (!drag.moved) return;
+
+    drag.targetX = Math.max(
+      0,
+      Math.min(imageDimensions.width - drag.item.width, drag.originalX + dx)
+    );
+
+    drag.targetY = Math.max(
+      0,
+      Math.min(imageDimensions.height - drag.item.height, drag.originalY + dy)
+    );
+
+    setDetectedText((previous) =>
+      previous.map((item) =>
+        item === drag.item
+          ? { ...item, displayX: drag.targetX, displayY: drag.targetY }
+          : item
+      )
+    );
+  }
+
+  async function handleTextDragEnd() {
+    const drag = textDragRef.current;
+    textDragRef.current = null;
+
+    if (!drag || !drag.moved) return;
+
+    const { item, targetX, targetY } = drag;
+
+    if (targetX === item.x && targetY === item.y) return;
+
+    setLoading(true);
+    setMessage("Moving text on the image...");
+
+    try {
+      const response = await fetch(`${API}/api/preservation/inline-edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: currentFilename,
+          replacement_text: item.text,
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          height: item.height,
+          target_x: targetX,
+          target_y: targetY,
+          font_color: item.original_color || "#222222",
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not move text.");
+
+      await addEditedVersion(result, "Text Move");
+      setMessage("Text moved successfully.");
+    } catch (error) {
+      setDetectedText((previous) =>
+        previous.map((region) => {
+          if (region === item) {
+            const restored = { ...region };
+            delete restored.displayX;
+            delete restored.displayY;
+            return restored;
+          }
+          return region;
+        })
+      );
+      setMessage(error.message || "Text movement failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function applyInlineEdit() {
+    if (!inlineEditor || !currentFilename) return;
+
+    const newText = inlineEditor.text.trim();
+
+    if (!newText) {
+      setMessage("Text cannot be empty.");
+      return;
+    }
+
+    const item = inlineEditor.item;
+
+    setLoading(true);
+    setMessage("Applying inline text edit...");
+
+    try {
+      const response = await fetch(`${API}/api/preservation/inline-edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: currentFilename,
+          replacement_text: newText,
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          height: item.height,
+          target_x: inlineEditor.targetX,
+          target_y: inlineEditor.targetY,
+          font_color: item.original_color || "#222222",
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Inline editing failed.");
+
+      await addEditedVersion(result, "Inline Text Edit");
+      setMessage("Text updated successfully.");
+    } catch (error) {
+      setMessage(error.message || "Inline editing failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handleInlineKeyDown(event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      applyInlineEdit();
+    }
+
+    if (event.key === "Escape") {
+      setInlineEditor(null);
+      setMessage("Inline editing cancelled.");
+    }
+  }
+
   function handleDownload(url = currentImage, name = currentFilename) {
     if (!url) return;
     const link = document.createElement("a");
@@ -611,6 +807,7 @@ export default function App() {
     setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
+    setInlineEditor(null);
     resetTextStyle();
     setImageDimensions({ width: 0, height: 0 });
     setShowCompare(false);
@@ -618,31 +815,87 @@ export default function App() {
     setMessage("Choose another image to begin.");
   }
 
-  function selectTextRegion(item) {
-    setSelectedText(item);
-    setReplacement(item.text || "");
-    resetTextStyle();
-    setMessage("Text region selected. Enter replacement text and choose its style.");
-  }
-
   function renderDetectedBoxes() {
     if (!imageDimensions.width || !imageDimensions.height) return null;
 
     return detectedText.map((item, index) => {
-      const left = (Number(item.x || 0) / imageDimensions.width) * 100;
-      const top = (Number(item.y || 0) / imageDimensions.height) * 100;
+      const displayX = item.displayX ?? item.x;
+      const displayY = item.displayY ?? item.y;
+
+      const left = (Number(displayX || 0) / imageDimensions.width) * 100;
+      const top = (Number(displayY || 0) / imageDimensions.height) * 100;
       const width = (Number(item.width || 0) / imageDimensions.width) * 100;
       const height = (Number(item.height || 0) / imageDimensions.height) * 100;
       const isSelected = selectedText === item;
+      const isEditing = inlineEditor?.item === item;
+
+      if (isEditing) {
+        return (
+          <div
+            key={index}
+            className="inline-image-editor"
+            style={{
+              position: "absolute",
+              left: `${left}%`,
+              top: `${top}%`,
+              width: `${Math.max(width, 8)}%`,
+              minHeight: `${Math.max(height, 3)}%`,
+              zIndex: 20,
+            }}
+          >
+            <input
+              ref={inlineInputRef}
+              value={inlineEditor.text}
+              onChange={(event) =>
+                setInlineEditor((previous) => ({
+                  ...previous,
+                  text: event.target.value,
+                }))
+              }
+              onKeyDown={handleInlineKeyDown}
+              disabled={loading}
+              aria-label="Edit detected text"
+            />
+            <button
+              type="button"
+              onClick={applyInlineEdit}
+              disabled={loading || !inlineEditor.text.trim()}
+              title="Apply text"
+            >
+              ✓
+            </button>
+            <button
+              type="button"
+              onClick={() => setInlineEditor(null)}
+              disabled={loading}
+              title="Cancel editing"
+            >
+              ×
+            </button>
+          </div>
+        );
+      }
 
       return (
         <button
           key={index}
           type="button"
           className={`text-region ${isSelected ? "selected" : ""}`}
-          title={item.text || "Detected text"}
+          title={`${item.text || "Detected text"} — double-click to edit, drag to move`}
           onClick={() => selectTextRegion(item)}
-          style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
+          onDoubleClick={() => openInlineEditor(item)}
+          onPointerDown={(event) => handleTextDragStart(event, item)}
+          onPointerMove={handleTextDragMove}
+          onPointerUp={handleTextDragEnd}
+          onPointerCancel={handleTextDragEnd}
+          style={{
+            left: `${left}%`,
+            top: `${top}%`,
+            width: `${width}%`,
+            height: `${height}%`,
+            cursor: "move",
+            touchAction: "none",
+          }}
         >
           <span>{index + 1}</span>
         </button>
@@ -798,7 +1051,7 @@ export default function App() {
                 {tool === "color" && "Click a colour to select matching pixels across the image."}
                 {tool === "brush" && "Draw over areas to add them to the selection."}
                 {tool === "eraser" && "Draw over selected areas to remove them from the selection."}
-                {tool === "text" && "Click Detect Text, then click a highlighted text region to edit it."}
+                {tool === "text" && "Double-click a detected text box to edit. Drag a box to move its text. Press Enter to apply."}
               </p>
 
               <div className="workspace-heading">
@@ -898,50 +1151,28 @@ export default function App() {
                         <div className="style-controls-grid">
                           <label className="style-field">
                             <span>Font family</span>
-                            <select
-                              value={textStyle.font_family}
-                              onChange={(event) => updateTextStyle("font_family", event.target.value)}
-                              disabled={loading}
-                            >
-                              {FONT_OPTIONS.map((font) => (
-                                <option key={font} value={font}>{font}</option>
-                              ))}
+                            <select value={textStyle.font_family} onChange={(event) => updateTextStyle("font_family", event.target.value)} disabled={loading}>
+                              {FONT_OPTIONS.map((font) => <option key={font} value={font}>{font}</option>)}
                             </select>
                           </label>
 
                           <label className="style-field">
                             <span>Font size (px)</span>
-                            <input
-                              type="number"
-                              min="0"
-                              max="300"
-                              value={textStyle.font_size}
-                              onChange={(event) => updateTextStyle("font_size", Math.max(0, Math.min(300, Number(event.target.value) || 0)))}
-                              disabled={loading}
-                            />
+                            <input type="number" min="0" max="300" value={textStyle.font_size} onChange={(event) => updateTextStyle("font_size", Math.max(0, Math.min(300, Number(event.target.value) || 0)))} disabled={loading} />
                             <small>0 = automatically fit inside the detected region.</small>
                           </label>
 
                           <label className="style-field color-field">
                             <span>Font colour</span>
                             <div className="color-input-wrap">
-                              <input
-                                type="color"
-                                value={textStyle.font_color}
-                                onChange={(event) => updateTextStyle("font_color", event.target.value)}
-                                disabled={loading}
-                              />
+                              <input type="color" value={textStyle.font_color} onChange={(event) => updateTextStyle("font_color", event.target.value)} disabled={loading} />
                               <code>{textStyle.font_color.toUpperCase()}</code>
                             </div>
                           </label>
 
                           <label className="style-field">
                             <span>Font weight</span>
-                            <select
-                              value={textStyle.font_weight}
-                              onChange={(event) => updateTextStyle("font_weight", event.target.value)}
-                              disabled={loading}
-                            >
+                            <select value={textStyle.font_weight} onChange={(event) => updateTextStyle("font_weight", event.target.value)} disabled={loading}>
                               <option value="normal">Normal</option>
                               <option value="bold">Bold</option>
                               <option value="extra-bold">Extra Bold</option>
@@ -950,11 +1181,7 @@ export default function App() {
 
                           <label className="style-field">
                             <span>Font style</span>
-                            <select
-                              value={textStyle.font_style}
-                              onChange={(event) => updateTextStyle("font_style", event.target.value)}
-                              disabled={loading}
-                            >
+                            <select value={textStyle.font_style} onChange={(event) => updateTextStyle("font_style", event.target.value)} disabled={loading}>
                               <option value="normal">Normal</option>
                               <option value="italic">Italic</option>
                               <option value="oblique">Oblique</option>
@@ -963,11 +1190,7 @@ export default function App() {
 
                           <label className="style-field">
                             <span>Text alignment</span>
-                            <select
-                              value={textStyle.text_align}
-                              onChange={(event) => updateTextStyle("text_align", event.target.value)}
-                              disabled={loading}
-                            >
+                            <select value={textStyle.text_align} onChange={(event) => updateTextStyle("text_align", event.target.value)} disabled={loading}>
                               <option value="left">Left</option>
                               <option value="center">Center</option>
                               <option value="right">Right</option>
@@ -976,38 +1199,18 @@ export default function App() {
 
                           <label className="style-field">
                             <span>Letter spacing: {textStyle.letter_spacing}px</span>
-                            <input
-                              type="range"
-                              min="-5"
-                              max="30"
-                              step="1"
-                              value={textStyle.letter_spacing}
-                              onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))}
-                              disabled={loading}
-                            />
+                            <input type="range" min="-5" max="30" step="1" value={textStyle.letter_spacing} onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))} disabled={loading} />
                           </label>
 
                           <label className="style-field">
                             <span>Letter height: {textStyle.vertical_scale}%</span>
-                            <input
-                              type="range"
-                              min="50"
-                              max="200"
-                              step="5"
-                              value={textStyle.vertical_scale}
-                              onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))}
-                              disabled={loading}
-                            />
+                            <input type="range" min="50" max="200" step="5" value={textStyle.vertical_scale} onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))} disabled={loading} />
                             <small>100% is normal. Increase to make letters taller without making them thicker.</small>
                           </label>
 
                           <label className="style-field">
                             <span>Text effect</span>
-                            <select
-                              value={textStyle.text_effect}
-                              onChange={(event) => updateTextStyle("text_effect", event.target.value)}
-                              disabled={loading}
-                            >
+                            <select value={textStyle.text_effect} onChange={(event) => updateTextStyle("text_effect", event.target.value)} disabled={loading}>
                               <option value="none">None</option>
                               <option value="outline">Outline</option>
                               <option value="shadow">Shadow</option>
@@ -1019,25 +1222,13 @@ export default function App() {
                               <label className="style-field color-field">
                                 <span>Outline colour</span>
                                 <div className="color-input-wrap">
-                                  <input
-                                    type="color"
-                                    value={textStyle.outline_color}
-                                    onChange={(event) => updateTextStyle("outline_color", event.target.value)}
-                                    disabled={loading}
-                                  />
+                                  <input type="color" value={textStyle.outline_color} onChange={(event) => updateTextStyle("outline_color", event.target.value)} disabled={loading} />
                                   <code>{textStyle.outline_color.toUpperCase()}</code>
                                 </div>
                               </label>
                               <label className="style-field">
                                 <span>Outline width: {textStyle.outline_width}px</span>
-                                <input
-                                  type="range"
-                                  min="1"
-                                  max="8"
-                                  value={textStyle.outline_width}
-                                  onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))}
-                                  disabled={loading}
-                                />
+                                <input type="range" min="1" max="8" value={textStyle.outline_width} onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))} disabled={loading} />
                               </label>
                             </>
                           )}
@@ -1047,25 +1238,13 @@ export default function App() {
                               <label className="style-field color-field">
                                 <span>Shadow colour</span>
                                 <div className="color-input-wrap">
-                                  <input
-                                    type="color"
-                                    value={textStyle.shadow_color}
-                                    onChange={(event) => updateTextStyle("shadow_color", event.target.value)}
-                                    disabled={loading}
-                                  />
+                                  <input type="color" value={textStyle.shadow_color} onChange={(event) => updateTextStyle("shadow_color", event.target.value)} disabled={loading} />
                                   <code>{textStyle.shadow_color.toUpperCase()}</code>
                                 </div>
                               </label>
                               <label className="style-field">
                                 <span>Shadow blur: {textStyle.shadow_blur}px</span>
-                                <input
-                                  type="range"
-                                  min="0"
-                                  max="15"
-                                  value={textStyle.shadow_blur}
-                                  onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))}
-                                  disabled={loading}
-                                />
+                                <input type="range" min="0" max="15" value={textStyle.shadow_blur} onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))} disabled={loading} />
                               </label>
                             </>
                           )}
@@ -1130,11 +1309,7 @@ export default function App() {
                     <div className="comparison-images">
                       <div className="image-comparison">
                         <img src={originalImage} alt="Original" />
-                        <img
-                          src={currentImage}
-                          alt="Edited comparison"
-                          style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }}
-                        />
+                        <img src={currentImage} alt="Edited comparison" style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }} />
                         <div className="comparison-divider" style={{ left: `${compareValue}%` }} />
                       </div>
                       <label>
