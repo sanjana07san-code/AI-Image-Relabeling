@@ -1609,6 +1609,159 @@ def replace_text():
 # INLINE TEXT EDITING AND MOVING
 # ==================================================
 
+# ==================================================
+# ADD NEW TEXT WITHOUT REPLACING EXISTING CONTENT
+# ==================================================
+
+@app.route("/api/preservation/add-text", methods=["POST"])
+def add_new_text():
+    data = request.get_json(silent=True) or {}
+
+    filename = data.get("filename")
+    new_text = str(data.get("text", "")).strip()
+
+    if not filename:
+        return jsonify({"error": "Image filename is required"}), 400
+
+    if not new_text:
+        return jsonify({"error": "Text cannot be empty"}), 400
+
+    try:
+        x = int(data.get("x"))
+        y = int(data.get("y"))
+        width = int(data.get("width"))
+        height = int(data.get("height"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid text box coordinates"}), 400
+
+    if width <= 0 or height <= 0:
+        return jsonify({"error": "Invalid text box dimensions"}), 400
+
+    file_path = get_safe_source_path(filename)
+
+    if not file_path:
+        return jsonify({"error": "Working image not found"}), 404
+
+    font_family = str(data.get("font_family", "Arial"))
+    font_weight = str(data.get("font_weight", "normal"))
+    font_style = str(data.get("font_style", "normal"))
+    text_align = str(data.get("text_align", "center"))
+    text_effect = str(data.get("text_effect", "none"))
+
+    if font_family not in FONT_FILES:
+        return jsonify({"error": "Unsupported font family"}), 400
+
+    if font_weight not in ("normal", "bold", "extra-bold"):
+        return jsonify({"error": "Invalid font weight"}), 400
+
+    if font_style not in ("normal", "italic", "oblique"):
+        return jsonify({"error": "Invalid font style"}), 400
+
+    if text_align not in ("left", "center", "right"):
+        return jsonify({"error": "Invalid text alignment"}), 400
+
+    if text_effect not in ("none", "outline", "shadow"):
+        return jsonify({"error": "Invalid text effect"}), 400
+
+    try:
+        font_size = int(data.get("font_size", 40))
+        letter_spacing = int(data.get("letter_spacing", 0))
+        vertical_scale = int(data.get("vertical_scale", 100))
+        outline_width = int(data.get("outline_width", 2))
+        shadow_blur = int(data.get("shadow_blur", 3))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid text style values"}), 400
+
+    if not 1 <= font_size <= 300:
+        return jsonify({"error": "Font size must be between 1 and 300"}), 400
+
+    if not 50 <= vertical_scale <= 200:
+        return jsonify({"error": "Vertical scale must be between 50 and 200"}), 400
+
+    letter_spacing = max(-5, min(30, letter_spacing))
+    outline_width = max(1, min(8, outline_width))
+    shadow_blur = max(0, min(15, shadow_blur))
+
+    try:
+        with Image.open(file_path) as source:
+            original = source.convert("RGB")
+
+        image_width, image_height = original.size
+
+        if (
+            x < 0 or y < 0
+            or x >= image_width or y >= image_height
+        ):
+            return jsonify({"error": "Text box is outside the image"}), 400
+
+        box_width = min(width, image_width - x)
+        box_height = min(height, image_height - y)
+
+        text_color = parse_hex_color(
+            data.get("font_color"),
+            (34, 34, 34)
+        )
+
+        outline_color = parse_hex_color(
+            data.get("outline_color"),
+            (255, 255, 255)
+        )
+
+        shadow_color = parse_hex_color(
+            data.get("shadow_color"),
+            (0, 0, 0)
+        )
+
+        font = get_replacement_font(
+            font_family,
+            font_weight,
+            font_style,
+            font_size
+        )
+
+        result_image = draw_styled_text(
+            image=original,
+            text=new_text,
+            box=(x, y, box_width, box_height),
+            font=font,
+            text_color=text_color,
+            text_align=text_align,
+            letter_spacing=letter_spacing,
+            text_effect=text_effect,
+            outline_color=outline_color,
+            outline_width=outline_width,
+            shadow_color=shadow_color,
+            shadow_blur=shadow_blur,
+            font_weight=font_weight,
+            vertical_scale=vertical_scale
+        )
+
+        output_filename = f"edited_{uuid.uuid4().hex}.png"
+        output_path = os.path.join(OUTPUT_FOLDER, output_filename)
+
+        result_image.save(output_path, format="PNG")
+
+        output_url = f"/api/outputs/{output_filename}"
+
+        return jsonify({
+            "status": "success",
+            "message": "New text added successfully",
+            "source_filename": filename,
+            "edited_filename": output_filename,
+            "edited_url": output_url,
+            "output_filename": output_filename,
+            "output_url": output_url
+        })
+
+    except Exception as error:
+        app.logger.exception("Adding new text failed")
+
+        return jsonify({
+            "error": "Adding new text failed",
+            "details": str(error)
+        }), 500
+
+
 @app.route("/api/preservation/inline-edit", methods=["POST"])
 def inline_edit_text():
     data = request.get_json(silent=True) or {}
@@ -1782,6 +1935,9 @@ def inline_edit_text():
             "error": "Inline text editing failed",
             "details": str(error)
         }), 500
+    
+
+
 
 
 # ==================================================
@@ -1841,7 +1997,10 @@ def select_object():
                     }), 400
 
                 masks, scores, _ = predictor.predict(
-                    box=np.array([x1, y1, x2, y2]),
+                    box=np.array(
+                        [x1, y1, x2, y2],
+                        dtype=np.float32
+                    ),
                     multimask_output=True
                 )
 
@@ -1862,9 +2021,17 @@ def select_object():
         mask_filename = f"mask_{mask_id}.png"
         preview_filename = f"preview_{mask_id}.png"
 
-        mask_image.save(
-            os.path.join(OUTPUT_FOLDER, mask_filename)
+        mask_path = os.path.join(
+            OUTPUT_FOLDER,
+            mask_filename
         )
+
+        preview_path = os.path.join(
+            OUTPUT_FOLDER,
+            preview_filename
+        )
+
+        mask_image.save(mask_path)
 
         red_pixels = np.zeros(
             (height, width, 4),
@@ -1873,16 +2040,17 @@ def select_object():
 
         red_pixels[best_mask] = [255, 0, 0, 115]
 
-        overlay = Image.fromarray(red_pixels, mode="RGBA")
+        overlay = Image.fromarray(
+            red_pixels,
+            mode="RGBA"
+        )
 
         preview = Image.alpha_composite(
             image.convert("RGBA"),
             overlay
         )
 
-        preview.save(
-            os.path.join(OUTPUT_FOLDER, preview_filename)
-        )
+        preview.save(preview_path)
 
         return jsonify({
             "status": "success",
@@ -1897,13 +2065,14 @@ def select_object():
         })
 
     except Exception as error:
-        app.logger.exception("MobileSAM selection failed")
+        app.logger.exception(
+            "MobileSAM selection failed"
+        )
 
         return jsonify({
             "error": "AI object selection failed",
             "details": str(error)
         }), 500
-
 
 # ==================================================
 # OBJECT REMOVAL WITH LAMA

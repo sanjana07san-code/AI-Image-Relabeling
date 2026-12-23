@@ -54,6 +54,11 @@ export default function App() {
   const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
 
   const [inlineEditor, setInlineEditor] = useState(null);
+  const [newText, setNewText] = useState("New Text");
+const [newTextBox, setNewTextBox] = useState(null);
+const [newTextDragging, setNewTextDragging] = useState(false);
+
+const newTextDragRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [compareValue, setCompareValue] = useState(50);
@@ -94,6 +99,122 @@ export default function App() {
   function updateTextStyle(key, value) {
     setTextStyle((previous) => ({ ...previous, [key]: value }));
   }
+  function placeNewText(point) {
+    // Start with a compact box; the user can resize it from any corner.
+    const width = Math.min(220, imageDimensions.width);
+    const height = Math.min(70, imageDimensions.height);
+    const x = Math.max(0, Math.min(imageDimensions.width - width, point.x));
+    const y = Math.max(0, Math.min(imageDimensions.height - height, point.y));
+    setNewTextBox({ x, y, width, height });
+    setMessage("Text box placed. Drag inside it to move, or drag a corner to resize.");
+  }
+
+  function handleNewTextDragStart(event) {
+    if (!newTextBox || loading) return;
+    const point = getImagePoint(event);
+    if (!point) return;
+
+    const handle = event.target.closest("[data-resize]")?.dataset.resize;
+    newTextDragRef.current = {
+      mode: handle ? "resize" : "move",
+      handle,
+      startX: point.x,
+      startY: point.y,
+      originalX: newTextBox.x,
+      originalY: newTextBox.y,
+      originalWidth: newTextBox.width,
+      originalHeight: newTextBox.height,
+    };
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setNewTextDragging(true);
+  }
+
+  function handleNewTextDragMove(event) {
+    const drag = newTextDragRef.current;
+    if (!drag || !newTextBox) return;
+    const point = getImagePoint(event);
+    if (!point) return;
+
+    const dx = point.x - drag.startX;
+    const dy = point.y - drag.startY;
+
+    if (drag.mode === "move") {
+      const x = Math.max(0, Math.min(imageDimensions.width - drag.originalWidth, drag.originalX + dx));
+      const y = Math.max(0, Math.min(imageDimensions.height - drag.originalHeight, drag.originalY + dy));
+      setNewTextBox(previous => ({ ...previous, x, y }));
+      return;
+    }
+
+    const minWidth = Math.min(35, imageDimensions.width);
+    const minHeight = Math.min(25, imageDimensions.height);
+    let left = drag.originalX;
+    let top = drag.originalY;
+    let right = drag.originalX + drag.originalWidth;
+    let bottom = drag.originalY + drag.originalHeight;
+
+    if (drag.handle.includes("e")) right = Math.max(left + minWidth, Math.min(imageDimensions.width, right + dx));
+    if (drag.handle.includes("w")) left = Math.max(0, Math.min(right - minWidth, left + dx));
+    if (drag.handle.includes("s")) bottom = Math.max(top + minHeight, Math.min(imageDimensions.height, bottom + dy));
+    if (drag.handle.includes("n")) top = Math.max(0, Math.min(bottom - minHeight, top + dy));
+
+    setNewTextBox({ x: left, y: top, width: right - left, height: bottom - top });
+  }
+
+  function handleNewTextDragEnd() {
+    newTextDragRef.current = null;
+    setNewTextDragging(false);
+  }
+
+async function applyNewText() {
+  if (!currentFilename || !newTextBox) {
+    setMessage("Click the image to place a text box first.");
+    return;
+  }
+
+  if (!newText.trim()) {
+    setMessage("Enter the text you want to add.");
+    return;
+  }
+
+  setLoading(true);
+  setMessage("Adding new text to the image...");
+
+  try {
+    const response = await fetch(
+      `${API}/api/preservation/add-text`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: currentFilename,
+          text: newText.trim(),
+          ...newTextBox,
+          ...textStyle,
+          font_size: textStyle.font_size || 40,
+        }),
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.error || "Could not add text.");
+    }
+
+    await addEditedVersion(result, "Added Text");
+
+    setNewTextBox(null);
+    setNewText("New Text");
+    setMessage("New text added successfully.");
+  } catch (error) {
+    setMessage(error.message || "Adding text failed.");
+  } finally {
+    setLoading(false);
+  }
+}
 
   function resetTextStyle() {
     setTextStyle(DEFAULT_TEXT_STYLE);
@@ -293,6 +414,8 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    setNewTextBox(null);
+    setNewText("New Text");
     resetTextStyle();
     setZoom(100);
     setShowCompare(false);
@@ -410,10 +533,11 @@ export default function App() {
 
   function handlePointerDown(event) {
     if (!currentImage || loading) return;
+
     const point = getImagePoint(event);
     if (!point) return;
 
-    if (tool === "click" || tool === "color") {
+    if (tool === "click" || tool === "color" || tool === "addText") {
       clickPointRef.current = point;
       return;
     }
@@ -435,13 +559,16 @@ export default function App() {
   }
 
   async function handlePointerUp() {
-    if (clickPointRef.current) {
-      const point = clickPointRef.current;
-      clickPointRef.current = null;
-      if (tool === "click") await selectObject(point);
-      else if (tool === "color") selectColor(point);
-      return;
-    }
+  if (clickPointRef.current) {
+    const point = clickPointRef.current;
+    clickPointRef.current = null;
+
+    if (tool === "click") await selectObject(point);
+    else if (tool === "color") selectColor(point);
+    else if (tool === "addText") placeNewText(point);
+
+    return;
+  }
 
     drawingRef.current = false;
     setDrawing(false);
@@ -510,6 +637,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    setNewTextBox(null);
     setShowCompare(false);
   }
 
@@ -880,6 +1008,8 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    setNewTextBox(null);
+    setNewText("New Text");
     resetTextStyle();
     setImageDimensions({ width: 0, height: 0 });
     setShowCompare(false);
@@ -1099,6 +1229,16 @@ export default function App() {
                     <button className={`mode-button ${tool === "text" ? "active" : ""}`} onClick={() => setTool("text")}>
                       T Text Select
                     </button>
+                    <button
+                      className={`mode-button ${tool === "addText" ? "active" : ""}`}
+                      onClick={() => {
+                        setTool("addText");
+                        setNewTextBox(null);
+                        setMessage("Click anywhere on the image to place new text.");
+                      }}
+                    >
+                      + Add Text
+                    </button>
                     <button className="detect-button compact-button" onClick={detectText} disabled={loading}>
                       {loading ? "Detecting..." : "Detect Text"}
                     </button>
@@ -1133,6 +1273,7 @@ export default function App() {
                 {tool === "brush" && "Draw over areas to add them to the selection."}
                 {tool === "eraser" && "Draw over selected areas to remove them from the selection."}
                 {tool === "text" && "Double-click a detected text box to edit. Drag a box to move its text. Press Enter to apply."}
+                {tool === "addText" && "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
               </p>
 
               <div className="workspace-heading">
@@ -1140,7 +1281,7 @@ export default function App() {
                   <h3>Image Canvas</h3>
                   <p>{currentVersion?.label || "Original"} · {imageDimensions.width || "—"} × {imageDimensions.height || "—"}</p>
                 </div>
-                <span className="preservation-tag">{tool === "text" ? "TEXT MODE" : "OBJECT MODE"}</span>
+                <span className="preservation-tag">{tool === "text" ? "TEXT MODE" : tool === "addText" ? "ADD TEXT MODE" : "OBJECT MODE"}</span>
               </div>
 
               <div className="canvas-viewport">
@@ -1170,12 +1311,218 @@ export default function App() {
                       />
                     )}
 
+                    {tool === "addText" && newTextBox && imageDimensions.width > 0 && imageDimensions.height > 0 && (
+                      <div
+                        className="new-text-preview-box"
+                        onPointerDown={handleNewTextDragStart}
+                        onPointerMove={handleNewTextDragMove}
+                        onPointerUp={handleNewTextDragEnd}
+                        onPointerCancel={handleNewTextDragEnd}
+                        style={{
+                          position: "absolute",
+                          left: `${(newTextBox.x / imageDimensions.width) * 100}%`,
+                          top: `${(newTextBox.y / imageDimensions.height) * 100}%`,
+                          width: `${(newTextBox.width / imageDimensions.width) * 100}%`,
+                          height: `${(newTextBox.height / imageDimensions.height) * 100}%`,
+                          boxSizing: "border-box",
+                          border: "2px dashed #2563eb",
+                          background: "rgba(37, 99, 235, 0.08)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          overflow: "visible",
+                          cursor: newTextDragging ? "grabbing" : "grab",
+                          touchAction: "none",
+                          zIndex: 15,
+                        }}
+                      >
+                        <div
+                          className="live-preview-text"
+                          style={{
+                            ...getPreviewStyle(),
+                            width: "100%",
+                            overflowWrap: "anywhere",
+                            userSelect: "none",
+                            pointerEvents: "none",
+                          }}
+                        >
+                          {newText || "Your new text"}
+                        </div>
+                        {["nw", "ne", "sw", "se"].map((corner) => (
+                          <span
+                            key={corner}
+                            data-resize={corner}
+                            title="Drag to resize"
+                            style={{
+                              position: "absolute",
+                              width: 12,
+                              height: 12,
+                              border: "2px solid #ffffff",
+                              borderRadius: 3,
+                              background: "#2563eb",
+                              boxShadow: "0 0 0 1px #1d4ed8",
+                              zIndex: 2,
+                              touchAction: "none",
+                              ...(corner.includes("n") ? { top: -7 } : { bottom: -7 }),
+                              ...(corner.includes("w") ? { left: -7 } : { right: -7 }),
+                              cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize",
+                            }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
                     {tool === "text" && renderDetectedBoxes()}
                   </div>
                 </div>
               </div>
 
               <canvas ref={maskCanvasRef} style={{ display: "none" }} />
+
+              {tool === "addText" && (
+                <div className="text-edit-panel add-text-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h3>Add New Text</h3>
+                      <p>This adds text to the image without removing or replacing existing content.</p>
+                    </div>
+                    <span className="preservation-tag">NEW TEXT</span>
+                  </div>
+
+                  <label className="style-field">
+                    <span>Text to add</span>
+                    <textarea
+                      rows="3"
+                      value={newText}
+                      onChange={(event) => setNewText(event.target.value)}
+                      placeholder="Type your new text..."
+                      disabled={loading}
+                    />
+                  </label>
+
+                  <div className="style-controls-grid">
+                    <label className="style-field">
+                      <span>Font family</span>
+                      <select value={textStyle.font_family} onChange={(event) => updateTextStyle("font_family", event.target.value)} disabled={loading}>
+                        {FONT_OPTIONS.map((font) => <option key={font} value={font}>{font}</option>)}
+                      </select>
+                    </label>
+
+                    <label className="style-field">
+                      <span>Font size (px)</span>
+                      <input type="number" min="1" max="300" value={textStyle.font_size || 40}
+                        onChange={(event) => updateTextStyle("font_size", Math.max(1, Math.min(300, Number(event.target.value) || 1)))} disabled={loading} />
+                    </label>
+
+                    <label className="style-field color-field">
+                      <span>Font colour</span>
+                      <div className="color-input-wrap">
+                        <input type="color" value={textStyle.font_color} onChange={(event) => updateTextStyle("font_color", event.target.value)} disabled={loading} />
+                        <code>{textStyle.font_color.toUpperCase()}</code>
+                      </div>
+                    </label>
+
+                    <label className="style-field">
+                      <span>Font weight</span>
+                      <select value={textStyle.font_weight} onChange={(event) => updateTextStyle("font_weight", event.target.value)} disabled={loading}>
+                        <option value="normal">Normal</option>
+                        <option value="bold">Bold</option>
+                        <option value="extra-bold">Extra Bold</option>
+                      </select>
+                    </label>
+
+                    <label className="style-field">
+                      <span>Font style</span>
+                      <select value={textStyle.font_style} onChange={(event) => updateTextStyle("font_style", event.target.value)} disabled={loading}>
+                        <option value="normal">Normal</option>
+                        <option value="italic">Italic</option>
+                        <option value="oblique">Oblique</option>
+                      </select>
+                    </label>
+
+                    <label className="style-field">
+                      <span>Text alignment</span>
+                      <select value={textStyle.text_align} onChange={(event) => updateTextStyle("text_align", event.target.value)} disabled={loading}>
+                        <option value="left">Left</option>
+                        <option value="center">Center</option>
+                        <option value="right">Right</option>
+                      </select>
+                    </label>
+
+                    <label className="style-field">
+                      <span>Letter spacing: {textStyle.letter_spacing}px</span>
+                      <input type="range" min="-5" max="30" value={textStyle.letter_spacing} onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))} disabled={loading} />
+                    </label>
+
+                    <label className="style-field">
+                      <span>Letter height: {textStyle.vertical_scale}%</span>
+                      <input type="range" min="50" max="200" step="5" value={textStyle.vertical_scale} onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))} disabled={loading} />
+                    </label>
+
+                    <label className="style-field">
+                      <span>Text effect</span>
+                      <select value={textStyle.text_effect} onChange={(event) => updateTextStyle("text_effect", event.target.value)} disabled={loading}>
+                        <option value="none">None</option>
+                        <option value="outline">Outline</option>
+                        <option value="shadow">Shadow</option>
+                      </select>
+                    </label>
+
+                    {textStyle.text_effect === "outline" && (
+                      <>
+                        <label className="style-field color-field">
+                          <span>Outline colour</span>
+                          <div className="color-input-wrap">
+                            <input type="color" value={textStyle.outline_color} onChange={(event) => updateTextStyle("outline_color", event.target.value)} disabled={loading} />
+                            <code>{textStyle.outline_color.toUpperCase()}</code>
+                          </div>
+                        </label>
+                        <label className="style-field">
+                          <span>Outline width: {textStyle.outline_width}px</span>
+                          <input type="range" min="1" max="8" value={textStyle.outline_width} onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))} disabled={loading} />
+                        </label>
+                      </>
+                    )}
+
+                    {textStyle.text_effect === "shadow" && (
+                      <>
+                        <label className="style-field color-field">
+                          <span>Shadow colour</span>
+                          <div className="color-input-wrap">
+                            <input type="color" value={textStyle.shadow_color} onChange={(event) => updateTextStyle("shadow_color", event.target.value)} disabled={loading} />
+                            <code>{textStyle.shadow_color.toUpperCase()}</code>
+                          </div>
+                        </label>
+                        <label className="style-field">
+                          <span>Shadow blur: {textStyle.shadow_blur}px</span>
+                          <input type="range" min="0" max="15" value={textStyle.shadow_blur} onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))} disabled={loading} />
+                        </label>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="live-preview-section">
+                    <div className="live-preview-heading">
+                      <h4>Live Preview</h4>
+                      <span>Approximate preview</span>
+                    </div>
+                    <div className="live-preview-box">
+                      <div className="live-preview-text" style={getPreviewStyle()}>
+                        {newText || "Your new text"}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="action-buttons">
+                    <button className="detect-button apply-text-button" onClick={applyNewText} disabled={loading || !newText.trim() || !newTextBox}>
+                      {loading ? "Applying..." : "Apply New Text"}
+                    </button>
+                    <button className="remove-button" onClick={() => setNewTextBox(null)} disabled={loading || !newTextBox}>
+                      Remove Text Box
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {tool === "text" && (
                 <div className="text-edit-panel">
