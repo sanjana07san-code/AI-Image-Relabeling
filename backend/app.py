@@ -1943,6 +1943,86 @@ def inline_edit_text():
 # OBJECT SELECTION WITH MOBILESAM
 # ==================================================
 
+@app.route("/api/preservation/delete-text", methods=["POST"])
+def delete_text():
+    try:
+        data = request.get_json(silent=True) or {}
+
+        filename = data.get("source_filename") or data.get("filename")
+        if not filename:
+            return jsonify({"error": "Source filename is required"}), 400
+
+        try:
+            x = int(data.get("x"))
+            y = int(data.get("y"))
+            width = int(data.get("width"))
+            height = int(data.get("height"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid text selection coordinates"}), 400
+
+        if width <= 0 or height <= 0:
+            return jsonify({"error": "Invalid text selection size"}), 400
+
+        source_path = get_safe_source_path(filename)
+        if not source_path or not os.path.isfile(source_path):
+            return jsonify({"error": "Source image not found"}), 404
+
+        with Image.open(source_path) as source:
+            original = source.convert("RGB")
+
+        image_width, image_height = original.size
+
+        if (
+            x < 0 or y < 0
+            or x + width > image_width
+            or y + height > image_height
+        ):
+            return jsonify({"error": "Selected text is outside the image"}), 400
+
+        # Create a mask around the selected text.
+        padding_x = max(3, int(width * 0.08))
+        padding_y = max(3, int(height * 0.20))
+
+        left = max(0, x - padding_x)
+        top = max(0, y - padding_y)
+        right = min(image_width, x + width + padding_x)
+        bottom = min(image_height, y + height + padding_y)
+
+        mask = Image.new("L", original.size, 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rectangle((left, top, right, bottom), fill=255)
+
+        # Remove the selected text using LaMa.
+        lama = load_lama()
+        with lama_lock:
+            result = lama(original, mask)
+
+        if result is None:
+            return jsonify({"error": "Text removal failed"}), 500
+
+        output_filename = f"edited_{uuid.uuid4().hex}.png"
+        output_path = os.path.join(OUTPUT_FOLDER, output_filename)
+        result.convert("RGB").save(output_path, format="PNG")
+
+        output_url = f"/api/outputs/{output_filename}"
+
+        return jsonify({
+            "status": "success",
+            "message": "Text deleted successfully",
+            "source_filename": filename,
+            "edited_filename": output_filename,
+            "edited_url": output_url,
+            "output_filename": output_filename,
+            "output_url": output_url
+        })
+
+    except Exception as error:
+        app.logger.exception("Text deletion failed")
+        return jsonify({
+            "error": "Could not delete the selected text",
+            "details": str(error)
+        }), 500
+
 @app.route("/api/object-removal/select", methods=["POST"])
 def select_object():
     data = request.get_json(silent=True) or {}

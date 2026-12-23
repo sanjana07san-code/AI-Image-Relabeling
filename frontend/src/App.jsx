@@ -814,6 +814,42 @@ export default function App() {
     }
   }
 
+  async function deleteText() {
+    if (!currentFilename || !selectedText) {
+      setMessage("Select a detected text region first.");
+      return;
+    }
+
+    setLoading(true);
+    setMessage("Deleting selected text with AI. Please wait...");
+
+    try {
+      const response = await fetch(`${API}/api/preservation/delete-text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_filename: currentFilename,
+          x: selectedText.x,
+          y: selectedText.y,
+          width: selectedText.width,
+          height: selectedText.height,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Text deletion failed.");
+      }
+
+      await addEditedVersion(result, "Text Delete");
+      setMessage("Selected text deleted successfully.");
+    } catch (error) {
+      setMessage(error.message || "Text deletion failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
   function selectTextRegion(item) {
     setSelectedText(item);
     setReplacement(item.text || "");
@@ -1777,6 +1813,14 @@ export default function App() {
                         >
                           {loading ? "Applying..." : "Remove Old Text & Apply New Style"}
                         </button>
+                      <button
+                        type="button"
+                        className="remove-button"
+                        onClick={deleteText}
+                        disabled={loading}
+                      >
+                        {loading ? "Deleting..." : "Delete Text"}
+                      </button>
                       </div>
                     </>
                   )}
