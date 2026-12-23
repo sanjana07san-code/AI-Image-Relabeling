@@ -55,10 +55,10 @@ export default function App() {
 
   const [inlineEditor, setInlineEditor] = useState(null);
   const [newText, setNewText] = useState("New Text");
-const [newTextBox, setNewTextBox] = useState(null);
-const [newTextDragging, setNewTextDragging] = useState(false);
+  const [newTextBox, setNewTextBox] = useState(null);
+  const [newTextDragging, setNewTextDragging] = useState(false);
 
-const newTextDragRef = useRef(null);
+  const newTextDragRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [compareValue, setCompareValue] = useState(50);
@@ -99,8 +99,8 @@ const newTextDragRef = useRef(null);
   function updateTextStyle(key, value) {
     setTextStyle((previous) => ({ ...previous, [key]: value }));
   }
+
   function placeNewText(point) {
-    // Start with a compact box; the user can resize it from any corner.
     const width = Math.min(220, imageDimensions.width);
     const height = Math.min(70, imageDimensions.height);
     const x = Math.max(0, Math.min(imageDimensions.width - width, point.x));
@@ -115,6 +115,7 @@ const newTextDragRef = useRef(null);
     if (!point) return;
 
     const handle = event.target.closest("[data-resize]")?.dataset.resize;
+
     newTextDragRef.current = {
       mode: handle ? "resize" : "move",
       handle,
@@ -135,6 +136,7 @@ const newTextDragRef = useRef(null);
   function handleNewTextDragMove(event) {
     const drag = newTextDragRef.current;
     if (!drag || !newTextBox) return;
+
     const point = getImagePoint(event);
     if (!point) return;
 
@@ -142,25 +144,50 @@ const newTextDragRef = useRef(null);
     const dy = point.y - drag.startY;
 
     if (drag.mode === "move") {
-      const x = Math.max(0, Math.min(imageDimensions.width - drag.originalWidth, drag.originalX + dx));
-      const y = Math.max(0, Math.min(imageDimensions.height - drag.originalHeight, drag.originalY + dy));
-      setNewTextBox(previous => ({ ...previous, x, y }));
+      const x = Math.max(
+        0,
+        Math.min(imageDimensions.width - drag.originalWidth, drag.originalX + dx)
+      );
+
+      const y = Math.max(
+        0,
+        Math.min(imageDimensions.height - drag.originalHeight, drag.originalY + dy)
+      );
+
+      setNewTextBox((previous) => ({ ...previous, x, y }));
       return;
     }
 
     const minWidth = Math.min(35, imageDimensions.width);
     const minHeight = Math.min(25, imageDimensions.height);
+
     let left = drag.originalX;
     let top = drag.originalY;
     let right = drag.originalX + drag.originalWidth;
     let bottom = drag.originalY + drag.originalHeight;
 
-    if (drag.handle.includes("e")) right = Math.max(left + minWidth, Math.min(imageDimensions.width, right + dx));
-    if (drag.handle.includes("w")) left = Math.max(0, Math.min(right - minWidth, left + dx));
-    if (drag.handle.includes("s")) bottom = Math.max(top + minHeight, Math.min(imageDimensions.height, bottom + dy));
-    if (drag.handle.includes("n")) top = Math.max(0, Math.min(bottom - minHeight, top + dy));
+    if (drag.handle.includes("e")) {
+      right = Math.max(left + minWidth, Math.min(imageDimensions.width, right + dx));
+    }
 
-    setNewTextBox({ x: left, y: top, width: right - left, height: bottom - top });
+    if (drag.handle.includes("w")) {
+      left = Math.max(0, Math.min(right - minWidth, left + dx));
+    }
+
+    if (drag.handle.includes("s")) {
+      bottom = Math.max(top + minHeight, Math.min(imageDimensions.height, bottom + dy));
+    }
+
+    if (drag.handle.includes("n")) {
+      top = Math.max(0, Math.min(bottom - minHeight, top + dy));
+    }
+
+    setNewTextBox({
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+    });
   }
 
   function handleNewTextDragEnd() {
@@ -168,24 +195,22 @@ const newTextDragRef = useRef(null);
     setNewTextDragging(false);
   }
 
-async function applyNewText() {
-  if (!currentFilename || !newTextBox) {
-    setMessage("Click the image to place a text box first.");
-    return;
-  }
+  async function applyNewText() {
+    if (!currentFilename || !newTextBox) {
+      setMessage("Click the image to place a text box first.");
+      return;
+    }
 
-  if (!newText.trim()) {
-    setMessage("Enter the text you want to add.");
-    return;
-  }
+    if (!newText.trim()) {
+      setMessage("Enter the text you want to add.");
+      return;
+    }
 
-  setLoading(true);
-  setMessage("Adding new text to the image...");
+    setLoading(true);
+    setMessage("Adding new text to the image...");
 
-  try {
-    const response = await fetch(
-      `${API}/api/preservation/add-text`,
-      {
+    try {
+      const response = await fetch(`${API}/api/preservation/add-text`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -195,26 +220,25 @@ async function applyNewText() {
           ...textStyle,
           font_size: textStyle.font_size || 40,
         }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Could not add text.");
       }
-    );
 
-    const result = await response.json();
+      await addEditedVersion(result, "Added Text");
 
-    if (!response.ok) {
-      throw new Error(result.error || "Could not add text.");
+      setNewTextBox(null);
+      setNewText("New Text");
+      setMessage("New text added successfully.");
+    } catch (error) {
+      setMessage(error.message || "Adding text failed.");
+    } finally {
+      setLoading(false);
     }
-
-    await addEditedVersion(result, "Added Text");
-
-    setNewTextBox(null);
-    setNewText("New Text");
-    setMessage("New text added successfully.");
-  } catch (error) {
-    setMessage(error.message || "Adding text failed.");
-  } finally {
-    setLoading(false);
   }
-}
 
   function resetTextStyle() {
     setTextStyle(DEFAULT_TEXT_STYLE);
@@ -291,10 +315,20 @@ async function applyNewText() {
     if (!rect.width || !rect.height) return null;
 
     return {
-      x: Math.max(0, Math.min(image.naturalWidth - 1,
-        Math.round(((event.clientX - rect.left) / rect.width) * image.naturalWidth))),
-      y: Math.max(0, Math.min(image.naturalHeight - 1,
-        Math.round(((event.clientY - rect.top) / rect.height) * image.naturalHeight))),
+      x: Math.max(
+        0,
+        Math.min(
+          image.naturalWidth - 1,
+          Math.round(((event.clientX - rect.left) / rect.width) * image.naturalWidth)
+        )
+      ),
+      y: Math.max(
+        0,
+        Math.min(
+          image.naturalHeight - 1,
+          Math.round(((event.clientY - rect.top) / rect.height) * image.naturalHeight)
+        )
+      ),
     };
   }
 
@@ -361,9 +395,11 @@ async function applyNewText() {
       maskCtx.putImageData(maskPixels, 0, 0);
       renderOverlay();
 
-      setMessage(count
-        ? `Smart Color Select selected ${count.toLocaleString()} pixels. Review the red selection before removing.`
-        : "No matching pixels found. Try increasing Color Tolerance.");
+      setMessage(
+        count
+          ? `Smart Color Select selected ${count.toLocaleString()} pixels. Review the red selection before removing.`
+          : "No matching pixels found. Try increasing Color Tolerance."
+      );
     } catch (error) {
       console.error(error);
       setMessage("Color selection failed. Try Click Select.");
@@ -376,15 +412,7 @@ async function applyNewText() {
     const extension = selectedFile.name.split(".").pop().toLowerCase();
 
     const supportedExtensions = [
-      "png",
-      "jpg",
-      "jpeg",
-      "webp",
-      "gif",
-      "bmp",
-      "tif",
-      "tiff",
-      "eps",
+      "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "eps",
     ];
 
     if (!supportedExtensions.includes(extension)) {
@@ -496,7 +524,9 @@ async function applyNewText() {
       if (!response.ok) throw new Error(result.error || "AI selection failed.");
 
       const maskUrl = result.mask_url ||
-        (result.mask_filename ? `/api/outputs/${encodeURIComponent(result.mask_filename)}` : "");
+        (result.mask_filename
+          ? `/api/outputs/${encodeURIComponent(result.mask_filename)}`
+          : "");
 
       if (!maskUrl) throw new Error("The server did not return a selection mask.");
 
@@ -508,10 +538,14 @@ async function applyNewText() {
       const tempCanvas = document.createElement("canvas");
       tempCanvas.width = maskCanvas.width;
       tempCanvas.height = maskCanvas.height;
-      tempCanvas.getContext("2d").drawImage(maskImage, 0, 0, tempCanvas.width, tempCanvas.height);
+      tempCanvas.getContext("2d").drawImage(
+        maskImage, 0, 0, tempCanvas.width, tempCanvas.height
+      );
 
       const existing = ctx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
-      const incoming = tempCanvas.getContext("2d").getImageData(0, 0, tempCanvas.width, tempCanvas.height);
+      const incoming = tempCanvas.getContext("2d").getImageData(
+        0, 0, tempCanvas.width, tempCanvas.height
+      );
 
       for (let i = 0; i < existing.data.length; i += 4) {
         const value = existing.data[i] > 127 || incoming.data[i] > 127 ? 255 : 0;
@@ -552,23 +586,25 @@ async function applyNewText() {
 
   function handlePointerMove(event) {
     if (!drawingRef.current || tool === "click" || tool === "color") return;
+
     const point = getImagePoint(event);
     if (!point) return;
+
     drawBrushLine(lastPointRef.current, point);
     lastPointRef.current = point;
   }
 
   async function handlePointerUp() {
-  if (clickPointRef.current) {
-    const point = clickPointRef.current;
-    clickPointRef.current = null;
+    if (clickPointRef.current) {
+      const point = clickPointRef.current;
+      clickPointRef.current = null;
 
-    if (tool === "click") await selectObject(point);
-    else if (tool === "color") selectColor(point);
-    else if (tool === "addText") placeNewText(point);
+      if (tool === "click") await selectObject(point);
+      else if (tool === "color") selectColor(point);
+      else if (tool === "addText") placeNewText(point);
 
-    return;
-  }
+      return;
+    }
 
     drawingRef.current = false;
     setDrawing(false);
@@ -577,6 +613,7 @@ async function applyNewText() {
 
   function undo() {
     if (!canUndo) return;
+
     setHistoryIndex((index) => index - 1);
     setDetectedText([]);
     setSelectedText(null);
@@ -588,6 +625,7 @@ async function applyNewText() {
 
   function redo() {
     if (!canRedo) return;
+
     setHistoryIndex((index) => index + 1);
     setDetectedText([]);
     setSelectedText(null);
@@ -604,6 +642,7 @@ async function applyNewText() {
 
   function resetAll() {
     if (!history.length) return;
+
     setHistoryIndex(0);
     setDetectedText([]);
     setSelectedText(null);
@@ -618,13 +657,16 @@ async function applyNewText() {
   async function addEditedVersion(result, label) {
     const editedFilename = result.edited_filename || result.output_filename;
     const editedUrl = result.edited_url || result.output_url ||
-      (editedFilename ? `/api/outputs/${encodeURIComponent(editedFilename)}` : "");
+      (editedFilename
+        ? `/api/outputs/${encodeURIComponent(editedFilename)}`
+        : "");
 
     if (!editedFilename || !editedUrl) {
       throw new Error("The backend did not return the edited image.");
     }
 
     const updatedHistory = history.slice(0, historyIndex + 1);
+
     updatedHistory.push({
       filename: editedFilename,
       url: apiUrl(editedUrl),
@@ -643,12 +685,16 @@ async function applyNewText() {
 
   async function removeObject() {
     const maskCanvas = maskCanvasRef.current;
+
     if (!currentFilename || !maskCanvas) {
       setMessage("Upload an image first.");
       return;
     }
 
-    const pixels = maskCanvas.getContext("2d").getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+    const pixels = maskCanvas.getContext("2d").getImageData(
+      0, 0, maskCanvas.width, maskCanvas.height
+    );
+
     let selectedPixels = 0;
 
     for (let i = 0; i < pixels.data.length; i += 4) {
@@ -665,7 +711,12 @@ async function applyNewText() {
 
     try {
       const blob = await new Promise((resolve, reject) => {
-        maskCanvas.toBlob((value) => value ? resolve(value) : reject(new Error("Could not prepare selection mask.")), "image/png");
+        maskCanvas.toBlob(
+          (value) => value
+            ? resolve(value)
+            : reject(new Error("Could not prepare selection mask.")),
+          "image/png"
+        );
       });
 
       const formData = new FormData();
@@ -791,7 +842,6 @@ async function applyNewText() {
     setMessage("Edit the text directly. Press Enter to apply.");
   }
 
-  // Start dragging a detected text region.
   function handleTextDragStart(event, item, index) {
     if (loading || inlineEditor) return;
 
@@ -814,7 +864,6 @@ async function applyNewText() {
     event.currentTarget.setPointerCapture(event.pointerId);
   }
 
-  // Update the detected text box position while dragging.
   function handleTextDragMove(event) {
     const drag = textDragRef.current;
     if (!drag || loading) return;
@@ -823,26 +872,21 @@ async function applyNewText() {
     if (!point) return;
 
     const dx = point.x - drag.startX;
-    const dy = point.y - drag.startY;
 
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+    if (Math.abs(dx) > 2) {
       drag.moved = true;
     }
 
     if (!drag.moved) return;
 
     const maxX = Math.max(0, imageDimensions.width - Number(drag.item.width));
-    const maxY = Math.max(0, imageDimensions.height - Number(drag.item.height));
 
     drag.targetX = Math.max(
       0,
       Math.min(maxX, drag.originalX + dx)
     );
 
-    drag.targetY = Math.max(
-      0,
-      Math.min(maxY, drag.originalY + dy)
-    );
+    drag.targetY = drag.originalY;
 
     setDetectedText((previous) =>
       previous.map((item, index) =>
@@ -850,29 +894,27 @@ async function applyNewText() {
           ? {
               ...item,
               displayX: drag.targetX,
-              displayY: drag.targetY,
+              displayY: drag.originalY,
             }
           : item
       )
     );
   }
 
-  // Remove the original text and redraw it at the new position.
   async function handleTextDragEnd() {
     const drag = textDragRef.current;
     textDragRef.current = null;
 
     if (!drag || !drag.moved) return;
 
-    const { item, index, targetX, targetY } = drag;
+    const { item, index, targetX } = drag;
+    const targetY = Number(item.y);
 
-    if (
-      Math.round(targetX) === Math.round(Number(item.x)) &&
-      Math.round(targetY) === Math.round(Number(item.y))
-    ) {
+    if (Math.round(targetX) === Math.round(Number(item.x))) {
       setDetectedText((previous) =>
         previous.map((region, regionIndex) => {
           if (regionIndex !== index) return region;
+
           const restored = { ...region };
           delete restored.displayX;
           delete restored.displayY;
@@ -883,7 +925,7 @@ async function applyNewText() {
     }
 
     setLoading(true);
-    setMessage("Moving text on the image...");
+    setMessage("Moving text horizontally...");
 
     try {
       const response = await fetch(`${API}/api/preservation/inline-edit`, {
@@ -903,12 +945,13 @@ async function applyNewText() {
       });
 
       const result = await response.json();
+
       if (!response.ok) {
         throw new Error(result.error || "Could not move text.");
       }
 
       await addEditedVersion(result, "Text Move");
-      setMessage("Text moved successfully.");
+      setMessage("Text moved horizontally successfully.");
     } catch (error) {
       setDetectedText((previous) =>
         previous.map((region, regionIndex) => {
@@ -954,7 +997,7 @@ async function applyNewText() {
           width: item.width,
           height: item.height,
           target_x: inlineEditor.targetX,
-          target_y: inlineEditor.targetY,
+          target_y: item.y,
           font_color: item.original_color || "#222222",
         }),
       });
@@ -983,14 +1026,38 @@ async function applyNewText() {
     }
   }
 
-  function handleDownload(url = currentImage, name = currentFilename) {
-    if (!url) return;
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name || "image.png";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  async function handleDownload() {
+    if (!currentImage) {
+      setMessage("No image is available to download.");
+      return;
+    }
+
+    try {
+      setMessage("Preparing image download...");
+
+      const response = await fetch(apiUrl(currentImage));
+
+      if (!response.ok) {
+        throw new Error("Could not download the image.");
+      }
+
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = currentFilename || "edited-image.png";
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+      setMessage("Image downloaded successfully.");
+    } catch (error) {
+      setMessage(error.message || "Image download failed.");
+    }
   }
 
   function changeImage() {
@@ -1272,7 +1339,7 @@ async function applyNewText() {
                 {tool === "color" && "Click a colour to select matching pixels across the image."}
                 {tool === "brush" && "Draw over areas to add them to the selection."}
                 {tool === "eraser" && "Draw over selected areas to remove them from the selection."}
-                {tool === "text" && "Double-click a detected text box to edit. Drag a box to move its text. Press Enter to apply."}
+                {tool === "text" && "Double-click a detected text box to edit. Drag a box left or right to move its text horizontally. Press Enter to apply."}
                 {tool === "addText" && "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
               </p>
 
@@ -1281,7 +1348,9 @@ async function applyNewText() {
                   <h3>Image Canvas</h3>
                   <p>{currentVersion?.label || "Original"} · {imageDimensions.width || "—"} × {imageDimensions.height || "—"}</p>
                 </div>
-                <span className="preservation-tag">{tool === "text" ? "TEXT MODE" : tool === "addText" ? "ADD TEXT MODE" : "OBJECT MODE"}</span>
+                <span className="preservation-tag">
+                  {tool === "text" ? "TEXT MODE" : tool === "addText" ? "ADD TEXT MODE" : "OBJECT MODE"}
+                </span>
               </div>
 
               <div className="canvas-viewport">
@@ -1306,71 +1375,82 @@ async function applyNewText() {
                         onPointerCancel={handlePointerUp}
                         className="selection-input"
                         style={{
-                          cursor: tool === "click" || tool === "color" ? "crosshair" : tool === "eraser" ? "not-allowed" : "cell",
+                          cursor:
+                            tool === "click" || tool === "color"
+                              ? "crosshair"
+                              : tool === "eraser"
+                                ? "not-allowed"
+                                : "cell",
                         }}
                       />
                     )}
 
-                    {tool === "addText" && newTextBox && imageDimensions.width > 0 && imageDimensions.height > 0 && (
-                      <div
-                        className="new-text-preview-box"
-                        onPointerDown={handleNewTextDragStart}
-                        onPointerMove={handleNewTextDragMove}
-                        onPointerUp={handleNewTextDragEnd}
-                        onPointerCancel={handleNewTextDragEnd}
-                        style={{
-                          position: "absolute",
-                          left: `${(newTextBox.x / imageDimensions.width) * 100}%`,
-                          top: `${(newTextBox.y / imageDimensions.height) * 100}%`,
-                          width: `${(newTextBox.width / imageDimensions.width) * 100}%`,
-                          height: `${(newTextBox.height / imageDimensions.height) * 100}%`,
-                          boxSizing: "border-box",
-                          border: "2px dashed #2563eb",
-                          background: "rgba(37, 99, 235, 0.08)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          overflow: "visible",
-                          cursor: newTextDragging ? "grabbing" : "grab",
-                          touchAction: "none",
-                          zIndex: 15,
-                        }}
-                      >
+                    {tool === "addText" && newTextBox &&
+                      imageDimensions.width > 0 &&
+                      imageDimensions.height > 0 && (
                         <div
-                          className="live-preview-text"
+                          className="new-text-preview-box"
+                          onPointerDown={handleNewTextDragStart}
+                          onPointerMove={handleNewTextDragMove}
+                          onPointerUp={handleNewTextDragEnd}
+                          onPointerCancel={handleNewTextDragEnd}
                           style={{
-                            ...getPreviewStyle(),
-                            width: "100%",
-                            overflowWrap: "anywhere",
-                            userSelect: "none",
-                            pointerEvents: "none",
+                            position: "absolute",
+                            left: `${(newTextBox.x / imageDimensions.width) * 100}%`,
+                            top: `${(newTextBox.y / imageDimensions.height) * 100}%`,
+                            width: `${(newTextBox.width / imageDimensions.width) * 100}%`,
+                            height: `${(newTextBox.height / imageDimensions.height) * 100}%`,
+                            boxSizing: "border-box",
+                            border: "2px dashed #2563eb",
+                            background: "rgba(37, 99, 235, 0.08)",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            overflow: "visible",
+                            cursor: newTextDragging ? "grabbing" : "grab",
+                            touchAction: "none",
+                            zIndex: 15,
                           }}
                         >
-                          {newText || "Your new text"}
-                        </div>
-                        {["nw", "ne", "sw", "se"].map((corner) => (
-                          <span
-                            key={corner}
-                            data-resize={corner}
-                            title="Drag to resize"
+                          <div
+                            className="live-preview-text"
                             style={{
-                              position: "absolute",
-                              width: 12,
-                              height: 12,
-                              border: "2px solid #ffffff",
-                              borderRadius: 3,
-                              background: "#2563eb",
-                              boxShadow: "0 0 0 1px #1d4ed8",
-                              zIndex: 2,
-                              touchAction: "none",
-                              ...(corner.includes("n") ? { top: -7 } : { bottom: -7 }),
-                              ...(corner.includes("w") ? { left: -7 } : { right: -7 }),
-                              cursor: corner === "nw" || corner === "se" ? "nwse-resize" : "nesw-resize",
+                              ...getPreviewStyle(),
+                              width: "100%",
+                              overflowWrap: "anywhere",
+                              userSelect: "none",
+                              pointerEvents: "none",
                             }}
-                          />
-                        ))}
-                      </div>
-                    )}
+                          >
+                            {newText || "Your new text"}
+                          </div>
+
+                          {["nw", "ne", "sw", "se"].map((corner) => (
+                            <span
+                              key={corner}
+                              data-resize={corner}
+                              title="Drag to resize"
+                              style={{
+                                position: "absolute",
+                                width: 12,
+                                height: 12,
+                                border: "2px solid #ffffff",
+                                borderRadius: 3,
+                                background: "#2563eb",
+                                boxShadow: "0 0 0 1px #1d4ed8",
+                                zIndex: 2,
+                                touchAction: "none",
+                                ...(corner.includes("n") ? { top: -7 } : { bottom: -7 }),
+                                ...(corner.includes("w") ? { left: -7 } : { right: -7 }),
+                                cursor:
+                                  corner === "nw" || corner === "se"
+                                    ? "nwse-resize"
+                                    : "nesw-resize",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
 
                     {tool === "text" && renderDetectedBoxes()}
                   </div>
@@ -1723,7 +1803,9 @@ async function applyNewText() {
                 <button className="remove-button" onClick={redo} disabled={!canRedo || loading}>↷ Redo</button>
                 <button className="remove-button" onClick={resetAll} disabled={!canUndo || loading}>Reset Original</button>
                 {historyIndex > 0 && (
-                  <button className="download-button" onClick={() => handleDownload()}>Download Edited</button>
+                  <button className="download-button" onClick={handleDownload} disabled={loading}>
+                    Download Edited
+                  </button>
                 )}
               </div>
 
@@ -1737,12 +1819,22 @@ async function applyNewText() {
                     <div className="comparison-images">
                       <div className="image-comparison">
                         <img src={originalImage} alt="Original" />
-                        <img src={currentImage} alt="Edited comparison" style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }} />
+                        <img
+                          src={currentImage}
+                          alt="Edited comparison"
+                          style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }}
+                        />
                         <div className="comparison-divider" style={{ left: `${compareValue}%` }} />
                       </div>
                       <label>
                         Move slider to compare
-                        <input type="range" min="0" max="100" value={compareValue} onChange={(event) => setCompareValue(Number(event.target.value))} />
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          value={compareValue}
+                          onChange={(event) => setCompareValue(Number(event.target.value))}
+                        />
                       </label>
                     </div>
                   )}
@@ -1750,7 +1842,7 @@ async function applyNewText() {
               )}
 
               <div className="original-download">
-                <button className="download-button" onClick={() => handleDownload()}>
+                <button className="download-button" onClick={handleDownload} disabled={loading}>
                   Download Current Image
                 </button>
               </div>

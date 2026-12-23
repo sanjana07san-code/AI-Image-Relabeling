@@ -1,4 +1,3 @@
-
 import os
 import re
 import uuid
@@ -1197,7 +1196,6 @@ def home():
 # IMAGE UPLOAD
 # ==================================================
 
-
 @app.route("/api/upload", methods=["POST"])
 def upload_image():
     if "image" not in request.files:
@@ -1606,10 +1604,6 @@ def replace_text():
 
 
 # ==================================================
-# INLINE TEXT EDITING AND MOVING
-# ==================================================
-
-# ==================================================
 # ADD NEW TEXT WITHOUT REPLACING EXISTING CONTENT
 # ==================================================
 
@@ -1762,6 +1756,10 @@ def add_new_text():
         }), 500
 
 
+# ==================================================
+# INLINE TEXT EDITING AND HORIZONTAL MOVING
+# ==================================================
+
 @app.route("/api/preservation/inline-edit", methods=["POST"])
 def inline_edit_text():
     data = request.get_json(silent=True) or {}
@@ -1781,7 +1779,11 @@ def inline_edit_text():
         width = int(data.get("width"))
         height = int(data.get("height"))
         target_x = int(data.get("target_x", x))
-        target_y = int(data.get("target_y", y))
+
+        # Keep detected text at its original vertical position.
+        # Only horizontal movement is allowed.
+        target_y = y
+
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid text coordinates"}), 400
 
@@ -1935,9 +1937,6 @@ def inline_edit_text():
             "error": "Inline text editing failed",
             "details": str(error)
         }), 500
-    
-
-
 
 
 # ==================================================
@@ -2073,6 +2072,7 @@ def select_object():
             "error": "AI object selection failed",
             "details": str(error)
         }), 500
+
 
 # ==================================================
 # OBJECT REMOVAL WITH LAMA
