@@ -340,6 +340,32 @@ select:disabled {
   accent-color: #7059e8;
 }
 
+.restoration-mode-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  color: #65647a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.restoration-mode-control select {
+  max-width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #e2dfef;
+  border-radius: 8px;
+  background: #fff;
+  color: #303047;
+}
+
+.restoration-mode-note {
+  margin: 0 0 12px;
+  color: #77758b;
+  font-size: 11px;
+}
+
 .tool-instructions {
   margin: 13px 0 20px;
   padding: 12px 14px;
@@ -836,6 +862,62 @@ select:disabled {
   margin-top: 20px;
   padding-top: 17px;
   border-top: 1px solid #eceaf4;
+}
+
+.download-dialog-backdrop {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(24, 23, 40, 0.45);
+}
+
+.download-dialog {
+  width: min(100%, 420px);
+  padding: 24px;
+  border: 1px solid #e9e7f2;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(24, 23, 40, 0.2);
+}
+
+.download-dialog h3 {
+  margin: 0 0 18px;
+  font-size: 17px;
+}
+
+.download-format-field {
+  display: grid;
+  gap: 8px;
+  color: #55556c;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.download-format-field select {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid #e2e0ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #343349;
+}
+
+.download-format-note {
+  margin: 12px 0 0;
+  color: #85869a;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.download-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 22px;
 }
 
 .status-message {

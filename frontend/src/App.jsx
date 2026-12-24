@@ -1,4 +1,4 @@
-
+﻿
 import { useEffect, useRef, useState } from "react";
 import { uploadImage, getImageUrl } from "./api";
 import "./App.css";
@@ -46,12 +46,16 @@ export default function App() {
   const [brushSize, setBrushSize] = useState(25);
   const [zoom, setZoom] = useState(100);
   const [colorTolerance, setColorTolerance] = useState(110);
+  const [restorationMode, setRestorationMode] = useState("photo");
 
   const [detectedText, setDetectedText] = useState([]);
   const [selectedText, setSelectedText] = useState(null);
   const [replacement, setReplacement] = useState("");
   const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
-  const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
+  const [imageDimensions, setImageDimensions] = useState({
+    width: 0,
+    height: 0,
+  });
 
   const [inlineEditor, setInlineEditor] = useState(null);
   const [newText, setNewText] = useState("New Text");
@@ -59,11 +63,15 @@ export default function App() {
   const [newTextDragging, setNewTextDragging] = useState(false);
 
   const newTextDragRef = useRef(null);
+  const inlineEditSnapshotRef = useRef(null);
+
   const [loading, setLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [compareValue, setCompareValue] = useState(50);
   const [showCompare, setShowCompare] = useState(false);
   const [message, setMessage] = useState("");
+  const [downloadDialog, setDownloadDialog] = useState("");
+  const [downloadFormat, setDownloadFormat] = useState("png");
 
   const imageRef = useRef(null);
   const maskCanvasRef = useRef(null);
@@ -103,14 +111,26 @@ export default function App() {
   function placeNewText(point) {
     const width = Math.min(220, imageDimensions.width);
     const height = Math.min(70, imageDimensions.height);
-    const x = Math.max(0, Math.min(imageDimensions.width - width, point.x));
-    const y = Math.max(0, Math.min(imageDimensions.height - height, point.y));
+
+    const x = Math.max(
+      0,
+      Math.min(imageDimensions.width - width, point.x)
+    );
+
+    const y = Math.max(
+      0,
+      Math.min(imageDimensions.height - height, point.y)
+    );
+
     setNewTextBox({ x, y, width, height });
-    setMessage("Text box placed. Drag inside it to move, or drag a corner to resize.");
+    setMessage(
+      "Text box placed. Drag inside it to move, or drag a corner to resize."
+    );
   }
 
   function handleNewTextDragStart(event) {
     if (!newTextBox || loading) return;
+
     const point = getImagePoint(event);
     if (!point) return;
 
@@ -146,12 +166,18 @@ export default function App() {
     if (drag.mode === "move") {
       const x = Math.max(
         0,
-        Math.min(imageDimensions.width - drag.originalWidth, drag.originalX + dx)
+        Math.min(
+          imageDimensions.width - drag.originalWidth,
+          drag.originalX + dx
+        )
       );
 
       const y = Math.max(
         0,
-        Math.min(imageDimensions.height - drag.originalHeight, drag.originalY + dy)
+        Math.min(
+          imageDimensions.height - drag.originalHeight,
+          drag.originalY + dy
+        )
       );
 
       setNewTextBox((previous) => ({ ...previous, x, y }));
@@ -167,19 +193,31 @@ export default function App() {
     let bottom = drag.originalY + drag.originalHeight;
 
     if (drag.handle.includes("e")) {
-      right = Math.max(left + minWidth, Math.min(imageDimensions.width, right + dx));
+      right = Math.max(
+        left + minWidth,
+        Math.min(imageDimensions.width, right + dx)
+      );
     }
 
     if (drag.handle.includes("w")) {
-      left = Math.max(0, Math.min(right - minWidth, left + dx));
+      left = Math.max(
+        0,
+        Math.min(right - minWidth, left + dx)
+      );
     }
 
     if (drag.handle.includes("s")) {
-      bottom = Math.max(top + minHeight, Math.min(imageDimensions.height, bottom + dy));
+      bottom = Math.max(
+        top + minHeight,
+        Math.min(imageDimensions.height, bottom + dy)
+      );
     }
 
     if (drag.handle.includes("n")) {
-      top = Math.max(0, Math.min(bottom - minHeight, top + dy));
+      top = Math.max(
+        0,
+        Math.min(bottom - minHeight, top + dy)
+      );
     }
 
     setNewTextBox({
@@ -210,17 +248,20 @@ export default function App() {
     setMessage("Adding new text to the image...");
 
     try {
-      const response = await fetch(`${API}/api/preservation/add-text`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: currentFilename,
-          text: newText.trim(),
-          ...newTextBox,
-          ...textStyle,
-          font_size: textStyle.font_size || 40,
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/add-text`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            text: newText.trim(),
+            ...newTextBox,
+            ...textStyle,
+            font_size: textStyle.font_size || 40,
+          }),
+        }
+      );
 
       const result = await response.json();
 
@@ -256,7 +297,9 @@ export default function App() {
     }
 
     if (overlay) {
-      overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+      overlay
+        .getContext("2d")
+        .clearRect(0, 0, overlay.width, overlay.height);
     }
   }
 
@@ -276,7 +319,9 @@ export default function App() {
     ctx.fillStyle = "black";
     ctx.fillRect(0, 0, mask.width, mask.height);
 
-    overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+    overlay
+      .getContext("2d")
+      .clearRect(0, 0, overlay.width, overlay.height);
 
     setImageDimensions({
       width: image.naturalWidth,
@@ -290,7 +335,10 @@ export default function App() {
 
     if (!mask || !overlay || !mask.width || !mask.height) return;
 
-    const pixels = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height);
+    const pixels = mask
+      .getContext("2d")
+      .getImageData(0, 0, mask.width, mask.height);
+
     const ctx = overlay.getContext("2d");
     const output = ctx.createImageData(mask.width, mask.height);
 
@@ -319,14 +367,20 @@ export default function App() {
         0,
         Math.min(
           image.naturalWidth - 1,
-          Math.round(((event.clientX - rect.left) / rect.width) * image.naturalWidth)
+          Math.round(
+            ((event.clientX - rect.left) / rect.width) *
+              image.naturalWidth
+          )
         )
       ),
       y: Math.max(
         0,
         Math.min(
           image.naturalHeight - 1,
-          Math.round(((event.clientY - rect.top) / rect.height) * image.naturalHeight)
+          Math.round(
+            ((event.clientY - rect.top) / rect.height) *
+              image.naturalHeight
+          )
         )
       ),
     };
@@ -345,6 +399,7 @@ export default function App() {
     ctx.lineJoin = "round";
     ctx.strokeStyle = tool === "eraser" ? "black" : "white";
     ctx.stroke();
+
     renderOverlay();
   }
 
@@ -362,19 +417,36 @@ export default function App() {
       sourceCanvas.width = image.naturalWidth;
       sourceCanvas.height = image.naturalHeight;
 
-      const sourceCtx = sourceCanvas.getContext("2d", { willReadFrequently: true });
+      const sourceCtx = sourceCanvas.getContext(
+        "2d",
+        { willReadFrequently: true }
+      );
+
       sourceCtx.drawImage(image, 0, 0);
 
-      const sourcePixels = sourceCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
-      const index = (point.y * sourceCanvas.width + point.x) * 4;
+      const sourcePixels = sourceCtx.getImageData(
+        0,
+        0,
+        sourceCanvas.width,
+        sourceCanvas.height
+      );
+
+      const index =
+        (point.y * sourceCanvas.width + point.x) * 4;
 
       const targetR = sourcePixels.data[index];
       const targetG = sourcePixels.data[index + 1];
       const targetB = sourcePixels.data[index + 2];
 
       const toleranceSquared = Number(colorTolerance) ** 2;
+
       const maskCtx = mask.getContext("2d");
-      const maskPixels = maskCtx.getImageData(0, 0, mask.width, mask.height);
+      const maskPixels = maskCtx.getImageData(
+        0,
+        0,
+        mask.width,
+        mask.height
+      );
 
       let count = 0;
 
@@ -383,7 +455,9 @@ export default function App() {
         const dg = sourcePixels.data[i + 1] - targetG;
         const db = sourcePixels.data[i + 2] - targetB;
 
-        if (dr * dr + dg * dg + db * db <= toleranceSquared) {
+        if (
+          dr * dr + dg * dg + db * db <= toleranceSquared
+        ) {
           maskPixels.data[i] = 255;
           maskPixels.data[i + 1] = 255;
           maskPixels.data[i + 2] = 255;
@@ -409,10 +483,14 @@ export default function App() {
   function handleFileChange(selectedFile) {
     if (!selectedFile) return;
 
-    const extension = selectedFile.name.split(".").pop().toLowerCase();
+    const extension = selectedFile.name
+      .split(".")
+      .pop()
+      .toLowerCase();
 
     const supportedExtensions = [
-      "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "eps",
+      "png", "jpg", "jpeg", "webp", "gif",
+      "bmp", "tif", "tiff", "eps",
     ];
 
     if (!supportedExtensions.includes(extension)) {
@@ -442,6 +520,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setNewText("New Text");
     resetTextStyle();
@@ -486,6 +565,9 @@ export default function App() {
       setHistoryIndex(0);
       setDetectedText([]);
       setSelectedText(null);
+      setReplacement("");
+      setInlineEditor(null);
+      inlineEditSnapshotRef.current = null;
       setMessage("Image uploaded successfully.");
     } catch (error) {
       setMessage(error.message || "Image upload failed.");
@@ -499,7 +581,8 @@ export default function App() {
       const image = new Image();
       image.crossOrigin = "anonymous";
       image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error("Could not load selection mask."));
+      image.onerror = () =>
+        reject(new Error("Could not load selection mask."));
       image.src = apiUrl(maskUrl);
     });
   }
@@ -511,44 +594,79 @@ export default function App() {
     setMessage("Selecting object with AI...");
 
     try {
-      const response = await fetch(`${API}/api/object-removal/select`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source_filename: currentFilename,
-          point: [point.x, point.y],
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/object-removal/select`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_filename: currentFilename,
+            point: [point.x, point.y],
+          }),
+        }
+      );
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "AI selection failed.");
 
-      const maskUrl = result.mask_url ||
+      if (!response.ok) {
+        throw new Error(result.error || "AI selection failed.");
+      }
+
+      const maskUrl =
+        result.mask_url ||
         (result.mask_filename
           ? `/api/outputs/${encodeURIComponent(result.mask_filename)}`
           : "");
 
-      if (!maskUrl) throw new Error("The server did not return a selection mask.");
+      if (!maskUrl) {
+        throw new Error("The server did not return a selection mask.");
+      }
 
       const maskImage = await loadMaskImage(maskUrl);
       const maskCanvas = maskCanvasRef.current;
-      if (!maskCanvas) throw new Error("Selection canvas is not ready.");
+
+      if (!maskCanvas) {
+        throw new Error("Selection canvas is not ready.");
+      }
 
       const ctx = maskCanvas.getContext("2d");
       const tempCanvas = document.createElement("canvas");
+
       tempCanvas.width = maskCanvas.width;
       tempCanvas.height = maskCanvas.height;
-      tempCanvas.getContext("2d").drawImage(
-        maskImage, 0, 0, tempCanvas.width, tempCanvas.height
+
+      tempCanvas
+        .getContext("2d")
+        .drawImage(
+          maskImage,
+          0,
+          0,
+          tempCanvas.width,
+          tempCanvas.height
+        );
+
+      const existing = ctx.getImageData(
+        0,
+        0,
+        maskCanvas.width,
+        maskCanvas.height
       );
 
-      const existing = ctx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
-      const incoming = tempCanvas.getContext("2d").getImageData(
-        0, 0, tempCanvas.width, tempCanvas.height
-      );
+      const incoming = tempCanvas
+        .getContext("2d")
+        .getImageData(
+          0,
+          0,
+          tempCanvas.width,
+          tempCanvas.height
+        );
 
       for (let i = 0; i < existing.data.length; i += 4) {
-        const value = existing.data[i] > 127 || incoming.data[i] > 127 ? 255 : 0;
+        const value =
+          existing.data[i] > 127 || incoming.data[i] > 127
+            ? 255
+            : 0;
+
         existing.data[i] = value;
         existing.data[i + 1] = value;
         existing.data[i + 2] = value;
@@ -557,7 +675,10 @@ export default function App() {
 
       ctx.putImageData(existing, 0, 0);
       renderOverlay();
-      setMessage("Object selected. Refine the selection or remove it.");
+
+      setMessage(
+        "Object selected. Refine the selection or remove it."
+      );
     } catch (error) {
       setMessage(error.message || "Could not select that object.");
     } finally {
@@ -571,21 +692,33 @@ export default function App() {
     const point = getImagePoint(event);
     if (!point) return;
 
-    if (tool === "click" || tool === "color" || tool === "addText") {
+    if (
+      tool === "click" ||
+      tool === "color" ||
+      tool === "addText"
+    ) {
       clickPointRef.current = point;
       return;
     }
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+
     drawingRef.current = true;
     setDrawing(true);
     lastPointRef.current = point;
+
     drawBrushLine(point, point);
   }
 
   function handlePointerMove(event) {
-    if (!drawingRef.current || tool === "click" || tool === "color") return;
+    if (
+      !drawingRef.current ||
+      tool === "click" ||
+      tool === "color"
+    ) {
+      return;
+    }
 
     const point = getImagePoint(event);
     if (!point) return;
@@ -599,9 +732,13 @@ export default function App() {
       const point = clickPointRef.current;
       clickPointRef.current = null;
 
-      if (tool === "click") await selectObject(point);
-      else if (tool === "color") selectColor(point);
-      else if (tool === "addText") placeNewText(point);
+      if (tool === "click") {
+        await selectObject(point);
+      } else if (tool === "color") {
+        selectColor(point);
+      } else if (tool === "addText") {
+        placeNewText(point);
+      }
 
       return;
     }
@@ -619,6 +756,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     clearMask();
     setMessage("Undid the last edit.");
   }
@@ -631,6 +769,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     clearMask();
     setMessage("Restored the next edit.");
   }
@@ -648,6 +787,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     resetTextStyle();
     clearMask();
     setShowCompare(false);
@@ -655,14 +795,20 @@ export default function App() {
   }
 
   async function addEditedVersion(result, label) {
-    const editedFilename = result.edited_filename || result.output_filename;
-    const editedUrl = result.edited_url || result.output_url ||
+    const editedFilename =
+      result.edited_filename || result.output_filename;
+
+    const editedUrl =
+      result.edited_url ||
+      result.output_url ||
       (editedFilename
         ? `/api/outputs/${encodeURIComponent(editedFilename)}`
         : "");
 
     if (!editedFilename || !editedUrl) {
-      throw new Error("The backend did not return the edited image.");
+      throw new Error(
+        "The backend did not return the edited image."
+      );
     }
 
     const updatedHistory = history.slice(0, historyIndex + 1);
@@ -679,6 +825,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setShowCompare(false);
   }
@@ -691,9 +838,14 @@ export default function App() {
       return;
     }
 
-    const pixels = maskCanvas.getContext("2d").getImageData(
-      0, 0, maskCanvas.width, maskCanvas.height
-    );
+    const pixels = maskCanvas
+      .getContext("2d")
+      .getImageData(
+        0,
+        0,
+        maskCanvas.width,
+        maskCanvas.height
+      );
 
     let selectedPixels = 0;
 
@@ -702,19 +854,28 @@ export default function App() {
     }
 
     if (!selectedPixels) {
-      setMessage("Select an object first using Click Select, Smart Color Select, or Brush.");
+      setMessage(
+        "Select an object first using Click Select, Smart Color Select, or Brush."
+      );
       return;
     }
 
     setLoading(true);
-    setMessage("Removing object. Please wait...");
+    setMessage(
+      restorationMode === "illustration"
+        ? "Restoring illustration lines. First use may download several GB of model files..."
+        : "Removing object. Please wait..."
+    );
 
     try {
       const blob = await new Promise((resolve, reject) => {
         maskCanvas.toBlob(
-          (value) => value
-            ? resolve(value)
-            : reject(new Error("Could not prepare selection mask.")),
+          (value) =>
+            value
+              ? resolve(value)
+              : reject(
+                  new Error("Could not prepare selection mask.")
+                ),
           "image/png"
         );
       });
@@ -722,18 +883,28 @@ export default function App() {
       const formData = new FormData();
       formData.append("source_filename", currentFilename);
       formData.append("mask", blob, "selection.png");
+      formData.append("restoration_mode", restorationMode);
 
-      const response = await fetch(`${API}/api/object-removal/apply`, {
-        method: "POST",
-        body: formData,
-      });
+      const response = await fetch(
+        `${API}/api/object-removal/apply`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Object removal failed.");
+
+      if (!response.ok) {
+        throw new Error(result.error || "Object removal failed.");
+      }
 
       await addEditedVersion(result, "Edit");
       clearMask();
-      setMessage("Object removed successfully. You can select another object.");
+
+      setMessage(
+        "Object removed successfully. You can select another object."
+      );
     } catch (error) {
       setMessage(error.message || "Object removal failed.");
     } finally {
@@ -751,21 +922,33 @@ export default function App() {
     setMessage("Detecting text...");
 
     try {
-      const response = await fetch(`${API}/api/preservation/detect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: currentFilename }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/detect`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: currentFilename }),
+        }
+      );
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Text detection failed.");
 
-      const regions = result.detected_text || result.results || [];
+      if (!response.ok) {
+        throw new Error(result.error || "Text detection failed.");
+      }
+
+      const regions =
+        result.detected_text || result.results || [];
+
       setDetectedText(regions);
       setSelectedText(null);
       setReplacement("");
       setInlineEditor(null);
-      setMessage(`Text detection completed. Found ${regions.length} regions.`);
+      inlineEditSnapshotRef.current = null;
+
+      setMessage(
+        `Text detection completed. Found ${regions.length} regions.`
+      );
     } catch (error) {
       setMessage(error.message || "Text detection failed.");
     } finally {
@@ -785,28 +968,41 @@ export default function App() {
     }
 
     setLoading(true);
-    setMessage("Removing old text and applying your selected style...");
+    setMessage(
+      "Removing old text and applying your selected style..."
+    );
 
     try {
-      const response = await fetch(`${API}/api/preservation/replace`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: currentFilename,
-          replacement_text: replacement.trim(),
-          x: selectedText.x,
-          y: selectedText.y,
-          width: selectedText.width,
-          height: selectedText.height,
-          ...textStyle,
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/replace`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            replacement_text: replacement.trim(),
+            x: selectedText.x,
+            y: selectedText.y,
+            width: selectedText.width,
+            height: selectedText.height,
+            restoration_mode: restorationMode,
+            ...textStyle,
+          }),
+        }
+      );
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Text replacement failed.");
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Text replacement failed."
+        );
+      }
 
       await addEditedVersion(result, "Text Edit");
-      setMessage("Text replaced successfully using your selected style.");
+      setMessage(
+        "Text replaced successfully using your selected style."
+      );
     } catch (error) {
       setMessage(error.message || "Text replacement failed.");
     } finally {
@@ -824,22 +1020,28 @@ export default function App() {
     setMessage("Deleting selected text with AI. Please wait...");
 
     try {
-      const response = await fetch(`${API}/api/preservation/delete-text`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source_filename: currentFilename,
-          x: selectedText.x,
-          y: selectedText.y,
-          width: selectedText.width,
-          height: selectedText.height,
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/delete-text`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_filename: currentFilename,
+            x: selectedText.x,
+            y: selectedText.y,
+            width: selectedText.width,
+            height: selectedText.height,
+            restoration_mode: restorationMode,
+          }),
+        }
+      );
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "Text deletion failed.");
+        throw new Error(
+          result.error || "Text deletion failed."
+        );
       }
 
       await addEditedVersion(result, "Text Delete");
@@ -850,23 +1052,30 @@ export default function App() {
       setLoading(false);
     }
   }
+
   function selectTextRegion(item) {
+    if (!item) return;
+
     setSelectedText(item);
     setReplacement(item.text || "");
 
-    setTextStyle((previous) => ({
-      ...previous,
-      font_color: item.original_color || previous.font_color,
-      font_size: 0,
-    }));
-
-    setMessage("Text selected. You can use inline editing or the style editor.");
+    // Selecting OCR text must not modify the user's font settings.
+    setMessage(
+      "Text selected. You can use inline editing or the style editor."
+    );
   }
 
   function openInlineEditor(item) {
-    if (loading) return;
+    if (loading || !item) return;
 
-    selectTextRegion(item);
+    // Save the current editor state so Cancel can restore it.
+    inlineEditSnapshotRef.current = {
+      selectedText,
+      replacement,
+    };
+
+    setSelectedText(item);
+    setReplacement(item.text || "");
 
     setInlineEditor({
       item,
@@ -876,6 +1085,22 @@ export default function App() {
     });
 
     setMessage("Edit the text directly. Press Enter to apply.");
+  }
+
+  function cancelInlineEdit() {
+    if (!inlineEditor) return;
+
+    const snapshot = inlineEditSnapshotRef.current;
+
+    setInlineEditor(null);
+
+    if (snapshot) {
+      setSelectedText(snapshot.selectedText);
+      setReplacement(snapshot.replacement);
+    }
+
+    inlineEditSnapshotRef.current = null;
+    setMessage("Inline editing cancelled. The image was not changed.");
   }
 
   function handleTextDragStart(event, item, index) {
@@ -915,7 +1140,10 @@ export default function App() {
 
     if (!drag.moved) return;
 
-    const maxX = Math.max(0, imageDimensions.width - Number(drag.item.width));
+    const maxX = Math.max(
+      0,
+      imageDimensions.width - Number(drag.item.width)
+    );
 
     drag.targetX = Math.max(
       0,
@@ -946,7 +1174,9 @@ export default function App() {
     const { item, index, targetX } = drag;
     const targetY = Number(item.y);
 
-    if (Math.round(targetX) === Math.round(Number(item.x))) {
+    if (
+      Math.round(targetX) === Math.round(Number(item.x))
+    ) {
       setDetectedText((previous) =>
         previous.map((region, regionIndex) => {
           if (regionIndex !== index) return region;
@@ -957,6 +1187,7 @@ export default function App() {
           return restored;
         })
       );
+
       return;
     }
 
@@ -964,26 +1195,32 @@ export default function App() {
     setMessage("Moving text horizontally...");
 
     try {
-      const response = await fetch(`${API}/api/preservation/inline-edit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: currentFilename,
-          replacement_text: item.text,
-          x: item.x,
-          y: item.y,
-          width: item.width,
-          height: item.height,
-          target_x: targetX,
-          target_y: targetY,
-          font_color: item.original_color || "#222222",
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/inline-edit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            replacement_text: item.text,
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            target_x: targetX,
+            target_y: targetY,
+            font_color: item.original_color || "#222222",
+            restoration_mode: restorationMode,
+          }),
+        }
+      );
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "Could not move text.");
+        throw new Error(
+          result.error || "Could not move text."
+        );
       }
 
       await addEditedVersion(result, "Text Move");
@@ -1007,11 +1244,11 @@ export default function App() {
   }
 
   async function applyInlineEdit() {
-    if (!inlineEditor || !currentFilename) return;
+    if (!inlineEditor || !currentFilename || loading) return;
 
-    const newText = inlineEditor.text.trim();
+    const updatedText = inlineEditor.text.trim();
 
-    if (!newText) {
+    if (!updatedText) {
       setMessage("Text cannot be empty.");
       return;
     }
@@ -1022,24 +1259,33 @@ export default function App() {
     setMessage("Applying inline text edit...");
 
     try {
-      const response = await fetch(`${API}/api/preservation/inline-edit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          filename: currentFilename,
-          replacement_text: newText,
-          x: item.x,
-          y: item.y,
-          width: item.width,
-          height: item.height,
-          target_x: inlineEditor.targetX,
-          target_y: item.y,
-          font_color: item.original_color || "#222222",
-        }),
-      });
+      const response = await fetch(
+        `${API}/api/preservation/inline-edit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            replacement_text: updatedText,
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            target_x: inlineEditor.targetX,
+            target_y: item.y,
+            font_color: item.original_color || "#222222",
+            restoration_mode: restorationMode,
+          }),
+        }
+      );
 
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Inline editing failed.");
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Inline editing failed."
+        );
+      }
 
       await addEditedVersion(result, "Inline Text Edit");
       setMessage("Text updated successfully.");
@@ -1057,18 +1303,29 @@ export default function App() {
     }
 
     if (event.key === "Escape") {
-      setInlineEditor(null);
-      setMessage("Inline editing cancelled.");
+      event.preventDefault();
+      cancelInlineEdit();
     }
   }
 
-  async function handleDownload() {
+  function openDownloadDialog(type) {
     if (!currentImage) {
       setMessage("No image is available to download.");
       return;
     }
 
+    setDownloadFormat("png");
+    setDownloadDialog(type);
+  }
+
+  async function handleDownload() {
+    const extension = downloadFormat.toLowerCase();
+    const mimeType = extension === "jpg" ? "image/jpeg" : "image/png";
+    let sourceUrl = "";
+
     try {
+      setDownloadDialog("");
+      setLoading(true);
       setMessage("Preparing image download...");
 
       const response = await fetch(apiUrl(currentImage));
@@ -1077,22 +1334,131 @@ export default function App() {
         throw new Error("Could not download the image.");
       }
 
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
+      const sourceBlob = await response.blob();
+      sourceUrl = URL.createObjectURL(sourceBlob);
+
+      const image = await new Promise((resolve, reject) => {
+        const loadedImage = new Image();
+        loadedImage.onload = () => resolve(loadedImage);
+        loadedImage.onerror = () => reject(new Error("Could not read the image."));
+        loadedImage.src = sourceUrl;
+      });
+
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+
+      const context = canvas.getContext("2d");
+      if (!context) {
+        throw new Error("Could not prepare the image for download.");
+      }
+
+      if (extension !== "png") {
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      context.drawImage(image, 0, 0);
+
+      let downloadBlob;
+      if (extension === "eps" || extension === "ai") {
+        const { data } = context.getImageData(
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+        const byteToHex = Array.from(
+          { length: 256 },
+          (_, value) => value.toString(16).padStart(2, "0")
+        );
+        const hexChunks = [];
+        let hexChunk = "";
+        let linesInChunk = 0;
+        for (let y = 0; y < canvas.height; y += 1) {
+          for (let x = 0; x < canvas.width; x += 12) {
+            let line = "";
+            const lineEnd = Math.min(x + 12, canvas.width);
+            for (let column = x; column < lineEnd; column += 1) {
+              const pixel = (y * canvas.width + column) * 4;
+              line +=
+                byteToHex[data[pixel]] +
+                byteToHex[data[pixel + 1]] +
+                byteToHex[data[pixel + 2]];
+            }
+            hexChunk += `${line}\n`;
+            linesInChunk += 1;
+            if (linesInChunk === 256) {
+              hexChunks.push(hexChunk);
+              hexChunk = "";
+              linesInChunk = 0;
+            }
+          }
+        }
+        if (hexChunk) {
+          hexChunks.push(hexChunk);
+        }
+
+        const width = canvas.width;
+        const height = canvas.height;
+        downloadBlob = new Blob(
+          [
+            `%!PS-Adobe-3.0 EPSF-3.0\n`,
+            `%%Creator: AI Image Relabeling\n`,
+            `%%BoundingBox: 0 0 ${width} ${height}\n`,
+            `%%LanguageLevel: 2\n`,
+            `%%EndComments\n`,
+            `gsave\n${width} ${height} scale\n`,
+            `${width} ${height} 8 [${width} 0 0 -${height} 0 ${height}]\n`,
+            `{ currentfile ${width * 3} string readhexstring pop }\n`,
+            `false 3 colorimage\n`,
+            ...hexChunks,
+            "grestore\n%%EOF\n",
+          ],
+          { type: "application/postscript" }
+        );
+      } else {
+        downloadBlob = await new Promise((resolve, reject) => {
+          canvas.toBlob(
+            (blob) => {
+              if (blob) {
+                resolve(blob);
+              } else {
+                reject(new Error("Could not convert the image."));
+              }
+            },
+            mimeType,
+            extension === "jpg" ? 0.92 : undefined
+          );
+        });
+      }
+
+      const objectUrl = URL.createObjectURL(downloadBlob);
 
       const link = document.createElement("a");
       link.href = objectUrl;
-      link.download = currentFilename || "edited-image.png";
+      const baseName = (currentFilename || "image")
+        .split(/[\\/]/)
+        .pop()
+        .replace(/\.[^.]+$/, "");
+      link.download = `${baseName || "image"}.${extension}`;
 
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      window.setTimeout(
+        () => URL.revokeObjectURL(objectUrl),
+        1000
+      );
 
       setMessage("Image downloaded successfully.");
     } catch (error) {
       setMessage(error.message || "Image download failed.");
+    } finally {
+      if (sourceUrl) {
+        URL.revokeObjectURL(sourceUrl);
+      }
+      setLoading(false);
     }
   }
 
@@ -1111,6 +1477,7 @@ export default function App() {
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setNewText("New Text");
     resetTextStyle();
@@ -1121,16 +1488,25 @@ export default function App() {
   }
 
   function renderDetectedBoxes() {
-    if (!imageDimensions.width || !imageDimensions.height) return null;
+    if (!imageDimensions.width || !imageDimensions.height) {
+      return null;
+    }
 
     return detectedText.map((item, index) => {
       const displayX = item.displayX ?? item.x;
       const displayY = item.displayY ?? item.y;
 
-      const left = (Number(displayX || 0) / imageDimensions.width) * 100;
-      const top = (Number(displayY || 0) / imageDimensions.height) * 100;
-      const width = (Number(item.width || 0) / imageDimensions.width) * 100;
-      const height = (Number(item.height || 0) / imageDimensions.height) * 100;
+      const left =
+        (Number(displayX || 0) / imageDimensions.width) * 100;
+
+      const top =
+        (Number(displayY || 0) / imageDimensions.height) * 100;
+
+      const width =
+        (Number(item.width || 0) / imageDimensions.width) * 100;
+
+      const height =
+        (Number(item.height || 0) / imageDimensions.height) * 100;
 
       const isSelected =
         selectedText === item ||
@@ -1170,6 +1546,7 @@ export default function App() {
               disabled={loading}
               aria-label="Edit detected text"
             />
+
             <button
               type="button"
               onClick={applyInlineEdit}
@@ -1178,9 +1555,10 @@ export default function App() {
             >
               ✓
             </button>
+
             <button
               type="button"
-              onClick={() => setInlineEditor(null)}
+              onClick={cancelInlineEdit}
               disabled={loading}
               title="Cancel editing"
             >
@@ -1198,7 +1576,9 @@ export default function App() {
           title={`${item.text || "Detected text"} — double-click to edit, drag to move`}
           onClick={() => selectTextRegion(item)}
           onDoubleClick={() => openInlineEditor(item)}
-          onPointerDown={(event) => handleTextDragStart(event, item, index)}
+          onPointerDown={(event) =>
+            handleTextDragStart(event, item, index)
+          }
           onPointerMove={handleTextDragMove}
           onPointerUp={handleTextDragEnd}
           onPointerCancel={handleTextDragEnd}
@@ -1220,9 +1600,14 @@ export default function App() {
   function getPreviewStyle() {
     const style = {
       fontFamily: `"${textStyle.font_family}", Arial, sans-serif`,
-      fontSize: `${textStyle.font_size > 0 ? textStyle.font_size : 30}px`,
+      fontSize: `${
+        textStyle.font_size > 0 ? textStyle.font_size : 30
+      }px`,
       color: textStyle.font_color,
-      fontWeight: textStyle.font_weight === "extra-bold" ? 900 : textStyle.font_weight,
+      fontWeight:
+        textStyle.font_weight === "extra-bold"
+          ? 900
+          : textStyle.font_weight,
       fontStyle: textStyle.font_style,
       textAlign: textStyle.text_align,
       letterSpacing: `${textStyle.letter_spacing}px`,
@@ -1231,10 +1616,12 @@ export default function App() {
     };
 
     if (textStyle.text_effect === "outline") {
-      style.WebkitTextStroke = `${textStyle.outline_width}px ${textStyle.outline_color}`;
+      style.WebkitTextStroke =
+        `${textStyle.outline_width}px ${textStyle.outline_color}`;
       style.paintOrder = "stroke fill";
     } else if (textStyle.text_effect === "shadow") {
-      style.textShadow = `2px 2px ${textStyle.shadow_blur}px ${textStyle.shadow_color}`;
+      style.textShadow =
+        `2px 2px ${textStyle.shadow_blur}px ${textStyle.shadow_color}`;
     }
 
     return style;
@@ -1254,7 +1641,9 @@ export default function App() {
         <section className="hero-section">
           <p className="eyebrow">AI POWERED IMAGE EDITING</p>
           <h1>Make your images better.</h1>
-          <p>Remove unwanted objects and replace text in one simple workspace.</p>
+          <p>
+            Remove unwanted objects and replace text in one simple workspace.
+          </p>
         </section>
 
         <section className="editor-card">
@@ -1262,10 +1651,17 @@ export default function App() {
             <div>
               <span className="step-label">UNIFIED IMAGE WORKSPACE</span>
               <h2>Edit your image</h2>
-              <p>Choose a tool, select an area, and make your changes.</p>
+              <p>
+                Choose a tool, select an area, and make your changes.
+              </p>
             </div>
+
             {currentImage && (
-              <button className="remove-button" onClick={changeImage} disabled={loading}>
+              <button
+                className="remove-button"
+                onClick={changeImage}
+                disabled={loading}
+              >
                 Change Image
               </button>
             )}
@@ -1281,24 +1677,43 @@ export default function App() {
               }}
             >
               {preview && (
-                <img className="preview-image" src={preview} alt="Selected preview" />
+                <img
+                  className="preview-image"
+                  src={preview}
+                  alt="Selected preview"
+                />
               )}
 
               <div className="upload-placeholder">
                 <div className="upload-icon">＋</div>
                 <h3>Upload your image</h3>
-                <p>Drag and drop an image here, or browse your files.</p>
+                <p>
+                  Drag and drop an image here, or browse your files.
+                </p>
+
                 <label className="browse-button">
                   Browse Image
                   <input
                     type="file"
                     accept="image/*,.eps,.tif,.tiff"
                     hidden
-                    onChange={(event) => handleFileChange(event.target.files?.[0])}
+                    onChange={(event) =>
+                      handleFileChange(event.target.files?.[0])
+                    }
                   />
                 </label>
-                {file && <p className="file-details">Selected: {file.name}</p>}
-                <button className="upload-button" onClick={handleUpload} disabled={!file || loading}>
+
+                {file && (
+                  <p className="file-details">
+                    Selected: {file.name}
+                  </p>
+                )}
+
+                <button
+                  className="upload-button"
+                  onClick={handleUpload}
+                  disabled={!file || loading}
+                >
                   {loading ? "Uploading..." : "Upload Image"}
                 </button>
               </div>
@@ -1310,17 +1725,41 @@ export default function App() {
               <div className="unified-toolbar">
                 <div className="tool-group">
                   <span className="toolbar-label">OBJECT TOOLS</span>
+
                   <div className="tool-buttons">
-                    <button className={`mode-button ${tool === "click" ? "active" : ""}`} onClick={() => setTool("click")}>
+                    <button
+                      className={`mode-button ${
+                        tool === "click" ? "active" : ""
+                      }`}
+                      onClick={() => setTool("click")}
+                    >
                       ✦ Click Select
                     </button>
-                    <button className={`mode-button ${tool === "color" ? "active" : ""}`} onClick={() => setTool("color")}>
+
+                    <button
+                      className={`mode-button ${
+                        tool === "color" ? "active" : ""
+                      }`}
+                      onClick={() => setTool("color")}
+                    >
                       🎨 Smart Color
                     </button>
-                    <button className={`mode-button ${tool === "brush" ? "active" : ""}`} onClick={() => setTool("brush")}>
+
+                    <button
+                      className={`mode-button ${
+                        tool === "brush" ? "active" : ""
+                      }`}
+                      onClick={() => setTool("brush")}
+                    >
                       Brush
                     </button>
-                    <button className={`mode-button ${tool === "eraser" ? "active" : ""}`} onClick={() => setTool("eraser")}>
+
+                    <button
+                      className={`mode-button ${
+                        tool === "eraser" ? "active" : ""
+                      }`}
+                      onClick={() => setTool("eraser")}
+                    >
                       Eraser
                     </button>
                   </div>
@@ -1328,21 +1767,37 @@ export default function App() {
 
                 <div className="tool-group text-tool-group">
                   <span className="toolbar-label">TEXT TOOLS</span>
+
                   <div className="tool-buttons">
-                    <button className={`mode-button ${tool === "text" ? "active" : ""}`} onClick={() => setTool("text")}>
+                    <button
+                      className={`mode-button ${
+                        tool === "text" ? "active" : ""
+                      }`}
+                      onClick={() => setTool("text")}
+                    >
                       T Text Select
                     </button>
+
                     <button
-                      className={`mode-button ${tool === "addText" ? "active" : ""}`}
+                      className={`mode-button ${
+                        tool === "addText" ? "active" : ""
+                      }`}
                       onClick={() => {
                         setTool("addText");
                         setNewTextBox(null);
-                        setMessage("Click anywhere on the image to place new text.");
+                        setMessage(
+                          "Click anywhere on the image to place new text."
+                        );
                       }}
                     >
                       + Add Text
                     </button>
-                    <button className="detect-button compact-button" onClick={detectText} disabled={loading}>
+
+                    <button
+                      className="detect-button compact-button"
+                      onClick={detectText}
+                      disabled={loading}
+                    >
                       {loading ? "Detecting..." : "Detect Text"}
                     </button>
                   </div>
@@ -1354,43 +1809,111 @@ export default function App() {
                   {(tool === "brush" || tool === "eraser") && (
                     <label>
                       Brush size: <strong>{brushSize}px</strong>
-                      <input type="range" min="5" max="100" value={brushSize} onChange={(event) => setBrushSize(Number(event.target.value))} />
+                      <input
+                        type="range"
+                        min="5"
+                        max="100"
+                        value={brushSize}
+                        onChange={(event) =>
+                          setBrushSize(Number(event.target.value))
+                        }
+                      />
                     </label>
                   )}
+
                   {tool === "color" && (
                     <label>
                       Color tolerance: <strong>{colorTolerance}</strong>
-                      <input type="range" min="30" max="180" step="5" value={colorTolerance} onChange={(event) => setColorTolerance(Number(event.target.value))} />
+                      <input
+                        type="range"
+                        min="30"
+                        max="180"
+                        step="5"
+                        value={colorTolerance}
+                        onChange={(event) =>
+                          setColorTolerance(Number(event.target.value))
+                        }
+                      />
                     </label>
                   )}
+
                   <label>
                     Zoom: <strong>{zoom}%</strong>
-                    <input type="range" min="100" max="300" step="10" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} />
+                    <input
+                      type="range"
+                      min="100"
+                      max="300"
+                      step="10"
+                      value={zoom}
+                      onChange={(event) =>
+                        setZoom(Number(event.target.value))
+                      }
+                    />
                   </label>
                 </div>
               )}
 
+              <label className="restoration-mode-control">
+                <span>Background restoration</span>
+                <select
+                  value={restorationMode}
+                  onChange={(event) =>
+                    setRestorationMode(event.target.value)
+                  }
+                  disabled={loading}
+                >
+                  <option value="photo">Photo / texture (LaMa)</option>
+                  <option value="illustration">
+                    Illustration / line art (edge-guided AI)
+                  </option>
+                </select>
+              </label>
+              {restorationMode === "illustration" && (
+                <p className="restoration-mode-note">
+                  Optional models download on first use (several GB). The AI
+                  reconstructs hidden content, so review the result closely.
+                </p>
+              )}
+
               <p className="tool-instructions">
-                {tool === "click" && "Click the object you want the AI to select."}
-                {tool === "color" && "Click a colour to select matching pixels across the image."}
-                {tool === "brush" && "Draw over areas to add them to the selection."}
-                {tool === "eraser" && "Draw over selected areas to remove them from the selection."}
-                {tool === "text" && "Double-click a detected text box to edit. Drag a box left or right to move its text horizontally. Press Enter to apply."}
-                {tool === "addText" && "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
+                {tool === "click" &&
+                  "Click the object you want the AI to select."}
+                {tool === "color" &&
+                  "Click a colour to select matching pixels across the image."}
+                {tool === "brush" &&
+                  "Draw over areas to add them to the selection."}
+                {tool === "eraser" &&
+                  "Draw over selected areas to remove them from the selection."}
+                {tool === "text" &&
+                  "Click a detected text box once to select it. Double-click to edit. Drag a box left or right to move its text horizontally. Press Enter to apply."}
+                {tool === "addText" &&
+                  "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
               </p>
 
               <div className="workspace-heading">
                 <div>
                   <h3>Image Canvas</h3>
-                  <p>{currentVersion?.label || "Original"} · {imageDimensions.width || "—"} × {imageDimensions.height || "—"}</p>
+                  <p>
+                    {currentVersion?.label || "Original"} ·{" "}
+                    {imageDimensions.width || "—"} ×{" "}
+                    {imageDimensions.height || "—"}
+                  </p>
                 </div>
+
                 <span className="preservation-tag">
-                  {tool === "text" ? "TEXT MODE" : tool === "addText" ? "ADD TEXT MODE" : "OBJECT MODE"}
+                  {tool === "text"
+                    ? "TEXT MODE"
+                    : tool === "addText"
+                      ? "ADD TEXT MODE"
+                      : "OBJECT MODE"}
                 </span>
               </div>
 
               <div className="canvas-viewport">
-                <div className="canvas-inner" style={{ width: `${zoom}%` }}>
+                <div
+                  className="canvas-inner"
+                  style={{ width: `${zoom}%` }}
+                >
                   <div className="image-with-boxes">
                     <img
                       ref={imageRef}
@@ -1401,7 +1924,10 @@ export default function App() {
                       draggable="false"
                     />
 
-                    <canvas ref={overlayCanvasRef} className="selection-overlay" />
+                    <canvas
+                      ref={overlayCanvasRef}
+                      className="selection-overlay"
+                    />
 
                     {tool !== "text" && (
                       <canvas
@@ -1421,7 +1947,8 @@ export default function App() {
                       />
                     )}
 
-                    {tool === "addText" && newTextBox &&
+                    {tool === "addText" &&
+                      newTextBox &&
                       imageDimensions.width > 0 &&
                       imageDimensions.height > 0 && (
                         <div
@@ -1432,10 +1959,18 @@ export default function App() {
                           onPointerCancel={handleNewTextDragEnd}
                           style={{
                             position: "absolute",
-                            left: `${(newTextBox.x / imageDimensions.width) * 100}%`,
-                            top: `${(newTextBox.y / imageDimensions.height) * 100}%`,
-                            width: `${(newTextBox.width / imageDimensions.width) * 100}%`,
-                            height: `${(newTextBox.height / imageDimensions.height) * 100}%`,
+                            left: `${
+                              (newTextBox.x / imageDimensions.width) * 100
+                            }%`,
+                            top: `${
+                              (newTextBox.y / imageDimensions.height) * 100
+                            }%`,
+                            width: `${
+                              (newTextBox.width / imageDimensions.width) * 100
+                            }%`,
+                            height: `${
+                              (newTextBox.height / imageDimensions.height) * 100
+                            }%`,
                             boxSizing: "border-box",
                             border: "2px dashed #2563eb",
                             background: "rgba(37, 99, 235, 0.08)",
@@ -1443,7 +1978,9 @@ export default function App() {
                             alignItems: "center",
                             justifyContent: "center",
                             overflow: "visible",
-                            cursor: newTextDragging ? "grabbing" : "grab",
+                            cursor: newTextDragging
+                              ? "grabbing"
+                              : "grab",
                             touchAction: "none",
                             zIndex: 15,
                           }}
@@ -1476,8 +2013,12 @@ export default function App() {
                                 boxShadow: "0 0 0 1px #1d4ed8",
                                 zIndex: 2,
                                 touchAction: "none",
-                                ...(corner.includes("n") ? { top: -7 } : { bottom: -7 }),
-                                ...(corner.includes("w") ? { left: -7 } : { right: -7 }),
+                                ...(corner.includes("n")
+                                  ? { top: -7 }
+                                  : { bottom: -7 }),
+                                ...(corner.includes("w")
+                                  ? { left: -7 }
+                                  : { right: -7 }),
                                 cursor:
                                   corner === "nw" || corner === "se"
                                     ? "nwse-resize"
@@ -1493,14 +2034,20 @@ export default function App() {
                 </div>
               </div>
 
-              <canvas ref={maskCanvasRef} style={{ display: "none" }} />
+              <canvas
+                ref={maskCanvasRef}
+                style={{ display: "none" }}
+              />
 
               {tool === "addText" && (
                 <div className="text-edit-panel add-text-panel">
                   <div className="panel-heading">
                     <div>
                       <h3>Add New Text</h3>
-                      <p>This adds text to the image without removing or replacing existing content.</p>
+                      <p>
+                        This adds text to the image without removing or
+                        replacing existing content.
+                      </p>
                     </div>
                     <span className="preservation-tag">NEW TEXT</span>
                   </div>
@@ -1510,7 +2057,9 @@ export default function App() {
                     <textarea
                       rows="3"
                       value={newText}
-                      onChange={(event) => setNewText(event.target.value)}
+                      onChange={(event) =>
+                        setNewText(event.target.value)
+                      }
                       placeholder="Type your new text..."
                       disabled={loading}
                     />
@@ -1519,28 +2068,68 @@ export default function App() {
                   <div className="style-controls-grid">
                     <label className="style-field">
                       <span>Font family</span>
-                      <select value={textStyle.font_family} onChange={(event) => updateTextStyle("font_family", event.target.value)} disabled={loading}>
-                        {FONT_OPTIONS.map((font) => <option key={font} value={font}>{font}</option>)}
+                      <select
+                        value={textStyle.font_family}
+                        onChange={(event) =>
+                          updateTextStyle("font_family", event.target.value)
+                        }
+                        disabled={loading}
+                      >
+                        {FONT_OPTIONS.map((font) => (
+                          <option key={font} value={font}>
+                            {font}
+                          </option>
+                        ))}
                       </select>
                     </label>
 
                     <label className="style-field">
                       <span>Font size (px)</span>
-                      <input type="number" min="1" max="300" value={textStyle.font_size || 40}
-                        onChange={(event) => updateTextStyle("font_size", Math.max(1, Math.min(300, Number(event.target.value) || 1)))} disabled={loading} />
+                      <input
+                        type="number"
+                        min="1"
+                        max="300"
+                        value={textStyle.font_size || 40}
+                        onChange={(event) =>
+                          updateTextStyle(
+                            "font_size",
+                            Math.max(
+                              1,
+                              Math.min(
+                                300,
+                                Number(event.target.value) || 1
+                              )
+                            )
+                          )
+                        }
+                        disabled={loading}
+                      />
                     </label>
 
                     <label className="style-field color-field">
                       <span>Font colour</span>
                       <div className="color-input-wrap">
-                        <input type="color" value={textStyle.font_color} onChange={(event) => updateTextStyle("font_color", event.target.value)} disabled={loading} />
+                        <input
+                          type="color"
+                          value={textStyle.font_color}
+                          onChange={(event) =>
+                            updateTextStyle("font_color", event.target.value)
+                          }
+                          disabled={loading}
+                        />
                         <code>{textStyle.font_color.toUpperCase()}</code>
                       </div>
                     </label>
 
                     <label className="style-field">
                       <span>Font weight</span>
-                      <select value={textStyle.font_weight} onChange={(event) => updateTextStyle("font_weight", event.target.value)} disabled={loading}>
+                      <select
+                        value={textStyle.font_weight}
+                        onChange={(event) =>
+                          updateTextStyle("font_weight", event.target.value)
+                        }
+                        disabled={loading}
+                      >
                         <option value="normal">Normal</option>
                         <option value="bold">Bold</option>
                         <option value="extra-bold">Extra Bold</option>
@@ -1549,7 +2138,13 @@ export default function App() {
 
                     <label className="style-field">
                       <span>Font style</span>
-                      <select value={textStyle.font_style} onChange={(event) => updateTextStyle("font_style", event.target.value)} disabled={loading}>
+                      <select
+                        value={textStyle.font_style}
+                        onChange={(event) =>
+                          updateTextStyle("font_style", event.target.value)
+                        }
+                        disabled={loading}
+                      >
                         <option value="normal">Normal</option>
                         <option value="italic">Italic</option>
                         <option value="oblique">Oblique</option>
@@ -1558,7 +2153,13 @@ export default function App() {
 
                     <label className="style-field">
                       <span>Text alignment</span>
-                      <select value={textStyle.text_align} onChange={(event) => updateTextStyle("text_align", event.target.value)} disabled={loading}>
+                      <select
+                        value={textStyle.text_align}
+                        onChange={(event) =>
+                          updateTextStyle("text_align", event.target.value)
+                        }
+                        disabled={loading}
+                      >
                         <option value="left">Left</option>
                         <option value="center">Center</option>
                         <option value="right">Right</option>
@@ -1566,18 +2167,53 @@ export default function App() {
                     </label>
 
                     <label className="style-field">
-                      <span>Letter spacing: {textStyle.letter_spacing}px</span>
-                      <input type="range" min="-5" max="30" value={textStyle.letter_spacing} onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))} disabled={loading} />
+                      <span>
+                        Letter spacing: {textStyle.letter_spacing}px
+                      </span>
+                      <input
+                        type="range"
+                        min="-5"
+                        max="30"
+                        value={textStyle.letter_spacing}
+                        onChange={(event) =>
+                          updateTextStyle(
+                            "letter_spacing",
+                            Number(event.target.value)
+                          )
+                        }
+                        disabled={loading}
+                      />
                     </label>
 
                     <label className="style-field">
-                      <span>Letter height: {textStyle.vertical_scale}%</span>
-                      <input type="range" min="50" max="200" step="5" value={textStyle.vertical_scale} onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))} disabled={loading} />
+                      <span>
+                        Letter height: {textStyle.vertical_scale}%
+                      </span>
+                      <input
+                        type="range"
+                        min="50"
+                        max="200"
+                        step="5"
+                        value={textStyle.vertical_scale}
+                        onChange={(event) =>
+                          updateTextStyle(
+                            "vertical_scale",
+                            Number(event.target.value)
+                          )
+                        }
+                        disabled={loading}
+                      />
                     </label>
 
                     <label className="style-field">
                       <span>Text effect</span>
-                      <select value={textStyle.text_effect} onChange={(event) => updateTextStyle("text_effect", event.target.value)} disabled={loading}>
+                      <select
+                        value={textStyle.text_effect}
+                        onChange={(event) =>
+                          updateTextStyle("text_effect", event.target.value)
+                        }
+                        disabled={loading}
+                      >
                         <option value="none">None</option>
                         <option value="outline">Outline</option>
                         <option value="shadow">Shadow</option>
@@ -1589,13 +2225,40 @@ export default function App() {
                         <label className="style-field color-field">
                           <span>Outline colour</span>
                           <div className="color-input-wrap">
-                            <input type="color" value={textStyle.outline_color} onChange={(event) => updateTextStyle("outline_color", event.target.value)} disabled={loading} />
-                            <code>{textStyle.outline_color.toUpperCase()}</code>
+                            <input
+                              type="color"
+                              value={textStyle.outline_color}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "outline_color",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            />
+                            <code>
+                              {textStyle.outline_color.toUpperCase()}
+                            </code>
                           </div>
                         </label>
+
                         <label className="style-field">
-                          <span>Outline width: {textStyle.outline_width}px</span>
-                          <input type="range" min="1" max="8" value={textStyle.outline_width} onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))} disabled={loading} />
+                          <span>
+                            Outline width: {textStyle.outline_width}px
+                          </span>
+                          <input
+                            type="range"
+                            min="1"
+                            max="8"
+                            value={textStyle.outline_width}
+                            onChange={(event) =>
+                              updateTextStyle(
+                                "outline_width",
+                                Number(event.target.value)
+                              )
+                            }
+                            disabled={loading}
+                          />
                         </label>
                       </>
                     )}
@@ -1605,13 +2268,40 @@ export default function App() {
                         <label className="style-field color-field">
                           <span>Shadow colour</span>
                           <div className="color-input-wrap">
-                            <input type="color" value={textStyle.shadow_color} onChange={(event) => updateTextStyle("shadow_color", event.target.value)} disabled={loading} />
-                            <code>{textStyle.shadow_color.toUpperCase()}</code>
+                            <input
+                              type="color"
+                              value={textStyle.shadow_color}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "shadow_color",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            />
+                            <code>
+                              {textStyle.shadow_color.toUpperCase()}
+                            </code>
                           </div>
                         </label>
+
                         <label className="style-field">
-                          <span>Shadow blur: {textStyle.shadow_blur}px</span>
-                          <input type="range" min="0" max="15" value={textStyle.shadow_blur} onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))} disabled={loading} />
+                          <span>
+                            Shadow blur: {textStyle.shadow_blur}px
+                          </span>
+                          <input
+                            type="range"
+                            min="0"
+                            max="15"
+                            value={textStyle.shadow_blur}
+                            onChange={(event) =>
+                              updateTextStyle(
+                                "shadow_blur",
+                                Number(event.target.value)
+                              )
+                            }
+                            disabled={loading}
+                          />
                         </label>
                       </>
                     )}
@@ -1622,18 +2312,33 @@ export default function App() {
                       <h4>Live Preview</h4>
                       <span>Approximate preview</span>
                     </div>
+
                     <div className="live-preview-box">
-                      <div className="live-preview-text" style={getPreviewStyle()}>
+                      <div
+                        className="live-preview-text"
+                        style={getPreviewStyle()}
+                      >
                         {newText || "Your new text"}
                       </div>
                     </div>
                   </div>
 
                   <div className="action-buttons">
-                    <button className="detect-button apply-text-button" onClick={applyNewText} disabled={loading || !newText.trim() || !newTextBox}>
+                    <button
+                      className="detect-button apply-text-button"
+                      onClick={applyNewText}
+                      disabled={
+                        loading || !newText.trim() || !newTextBox
+                      }
+                    >
                       {loading ? "Applying..." : "Apply New Text"}
                     </button>
-                    <button className="remove-button" onClick={() => setNewTextBox(null)} disabled={loading || !newTextBox}>
+
+                    <button
+                      className="remove-button"
+                      onClick={() => setNewTextBox(null)}
+                      disabled={loading || !newTextBox}
+                    >
                       Remove Text Box
                     </button>
                   </div>
@@ -1645,7 +2350,11 @@ export default function App() {
                   <div className="panel-heading">
                     <div>
                       <h3>Text Replacement</h3>
-                      <p>{selectedText ? `Selected: ${selectedText.text || "Text region"}` : "Select a highlighted text region on the image."}</p>
+                      <p>
+                        {selectedText
+                          ? `Selected: ${selectedText.text || "Text region"}`
+                          : "Select a highlighted text region on the image."}
+                      </p>
                     </div>
                     <span className="preservation-tag">OCR</span>
                   </div>
@@ -1655,13 +2364,21 @@ export default function App() {
                       {detectedText.map((item, index) => (
                         <button
                           key={index}
-                          className={`detected-item ${selectedText === item ? "chosen" : ""}`}
+                          className={`detected-item ${
+                            selectedText === item ? "chosen" : ""
+                          }`}
                           onClick={() => selectTextRegion(item)}
                         >
-                          <span className="region-number">{index + 1}</span>
-                          <span className="region-text">{item.text || "Detected text"}</span>
+                          <span className="region-number">
+                            {index + 1}
+                          </span>
+                          <span className="region-text">
+                            {item.text || "Detected text"}
+                          </span>
                           <span className="region-confidence">
-                            {item.confidence != null ? `${Math.round(item.confidence)}%` : ""}
+                            {item.confidence != null
+                              ? `${Math.round(item.confidence)}%`
+                              : ""}
                           </span>
                         </button>
                       ))}
@@ -1671,11 +2388,15 @@ export default function App() {
                   {selectedText && (
                     <>
                       <div className="inline-replacement">
-                        <label htmlFor="replacement-input">Replacement text</label>
+                        <label htmlFor="replacement-input">
+                          Replacement text
+                        </label>
                         <input
                           id="replacement-input"
                           value={replacement}
-                          onChange={(event) => setReplacement(event.target.value)}
+                          onChange={(event) =>
+                            setReplacement(event.target.value)
+                          }
                           placeholder="Type replacement text..."
                           disabled={loading}
                         />
@@ -1685,9 +2406,16 @@ export default function App() {
                         <div className="style-editor-heading">
                           <div>
                             <h3>Text Style Editor</h3>
-                            <p>Choose how your replacement text should look.</p>
+                            <p>
+                              Choose how your replacement text should look.
+                            </p>
                           </div>
-                          <button className="remove-button" onClick={resetTextStyle} disabled={loading}>
+
+                          <button
+                            className="remove-button"
+                            onClick={resetTextStyle}
+                            disabled={loading}
+                          >
                             Reset Style
                           </button>
                         </div>
@@ -1695,28 +2423,82 @@ export default function App() {
                         <div className="style-controls-grid">
                           <label className="style-field">
                             <span>Font family</span>
-                            <select value={textStyle.font_family} onChange={(event) => updateTextStyle("font_family", event.target.value)} disabled={loading}>
-                              {FONT_OPTIONS.map((font) => <option key={font} value={font}>{font}</option>)}
+                            <select
+                              value={textStyle.font_family}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "font_family",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            >
+                              {FONT_OPTIONS.map((font) => (
+                                <option key={font} value={font}>
+                                  {font}
+                                </option>
+                              ))}
                             </select>
                           </label>
 
                           <label className="style-field">
                             <span>Font size (px)</span>
-                            <input type="number" min="0" max="300" value={textStyle.font_size} onChange={(event) => updateTextStyle("font_size", Math.max(0, Math.min(300, Number(event.target.value) || 0)))} disabled={loading} />
-                            <small>0 = automatically fit inside the detected region.</small>
+                            <input
+                              type="number"
+                              min="0"
+                              max="300"
+                              value={textStyle.font_size}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "font_size",
+                                  Math.max(
+                                    0,
+                                    Math.min(
+                                      300,
+                                      Number(event.target.value) || 0
+                                    )
+                                  )
+                                )
+                              }
+                              disabled={loading}
+                            />
+                            <small>
+                              0 = automatically fit inside the detected region.
+                            </small>
                           </label>
 
                           <label className="style-field color-field">
                             <span>Font colour</span>
                             <div className="color-input-wrap">
-                              <input type="color" value={textStyle.font_color} onChange={(event) => updateTextStyle("font_color", event.target.value)} disabled={loading} />
-                              <code>{textStyle.font_color.toUpperCase()}</code>
+                              <input
+                                type="color"
+                                value={textStyle.font_color}
+                                onChange={(event) =>
+                                  updateTextStyle(
+                                    "font_color",
+                                    event.target.value
+                                  )
+                                }
+                                disabled={loading}
+                              />
+                              <code>
+                                {textStyle.font_color.toUpperCase()}
+                              </code>
                             </div>
                           </label>
 
                           <label className="style-field">
                             <span>Font weight</span>
-                            <select value={textStyle.font_weight} onChange={(event) => updateTextStyle("font_weight", event.target.value)} disabled={loading}>
+                            <select
+                              value={textStyle.font_weight}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "font_weight",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            >
                               <option value="normal">Normal</option>
                               <option value="bold">Bold</option>
                               <option value="extra-bold">Extra Bold</option>
@@ -1725,7 +2507,16 @@ export default function App() {
 
                           <label className="style-field">
                             <span>Font style</span>
-                            <select value={textStyle.font_style} onChange={(event) => updateTextStyle("font_style", event.target.value)} disabled={loading}>
+                            <select
+                              value={textStyle.font_style}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "font_style",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            >
                               <option value="normal">Normal</option>
                               <option value="italic">Italic</option>
                               <option value="oblique">Oblique</option>
@@ -1734,7 +2525,16 @@ export default function App() {
 
                           <label className="style-field">
                             <span>Text alignment</span>
-                            <select value={textStyle.text_align} onChange={(event) => updateTextStyle("text_align", event.target.value)} disabled={loading}>
+                            <select
+                              value={textStyle.text_align}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "text_align",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            >
                               <option value="left">Left</option>
                               <option value="center">Center</option>
                               <option value="right">Right</option>
@@ -1742,19 +2542,61 @@ export default function App() {
                           </label>
 
                           <label className="style-field">
-                            <span>Letter spacing: {textStyle.letter_spacing}px</span>
-                            <input type="range" min="-5" max="30" step="1" value={textStyle.letter_spacing} onChange={(event) => updateTextStyle("letter_spacing", Number(event.target.value))} disabled={loading} />
+                            <span>
+                              Letter spacing: {textStyle.letter_spacing}px
+                            </span>
+                            <input
+                              type="range"
+                              min="-5"
+                              max="30"
+                              step="1"
+                              value={textStyle.letter_spacing}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "letter_spacing",
+                                  Number(event.target.value)
+                                )
+                              }
+                              disabled={loading}
+                            />
                           </label>
 
                           <label className="style-field">
-                            <span>Letter height: {textStyle.vertical_scale}%</span>
-                            <input type="range" min="50" max="200" step="5" value={textStyle.vertical_scale} onChange={(event) => updateTextStyle("vertical_scale", Number(event.target.value))} disabled={loading} />
-                            <small>100% is normal. Increase to make letters taller without making them thicker.</small>
+                            <span>
+                              Letter height: {textStyle.vertical_scale}%
+                            </span>
+                            <input
+                              type="range"
+                              min="50"
+                              max="200"
+                              step="5"
+                              value={textStyle.vertical_scale}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "vertical_scale",
+                                  Number(event.target.value)
+                                )
+                              }
+                              disabled={loading}
+                            />
+                            <small>
+                              100% is normal. Increase to make letters taller
+                              without making them thicker.
+                            </small>
                           </label>
 
                           <label className="style-field">
                             <span>Text effect</span>
-                            <select value={textStyle.text_effect} onChange={(event) => updateTextStyle("text_effect", event.target.value)} disabled={loading}>
+                            <select
+                              value={textStyle.text_effect}
+                              onChange={(event) =>
+                                updateTextStyle(
+                                  "text_effect",
+                                  event.target.value
+                                )
+                              }
+                              disabled={loading}
+                            >
                               <option value="none">None</option>
                               <option value="outline">Outline</option>
                               <option value="shadow">Shadow</option>
@@ -1766,13 +2608,40 @@ export default function App() {
                               <label className="style-field color-field">
                                 <span>Outline colour</span>
                                 <div className="color-input-wrap">
-                                  <input type="color" value={textStyle.outline_color} onChange={(event) => updateTextStyle("outline_color", event.target.value)} disabled={loading} />
-                                  <code>{textStyle.outline_color.toUpperCase()}</code>
+                                  <input
+                                    type="color"
+                                    value={textStyle.outline_color}
+                                    onChange={(event) =>
+                                      updateTextStyle(
+                                        "outline_color",
+                                        event.target.value
+                                      )
+                                    }
+                                    disabled={loading}
+                                  />
+                                  <code>
+                                    {textStyle.outline_color.toUpperCase()}
+                                  </code>
                                 </div>
                               </label>
+
                               <label className="style-field">
-                                <span>Outline width: {textStyle.outline_width}px</span>
-                                <input type="range" min="1" max="8" value={textStyle.outline_width} onChange={(event) => updateTextStyle("outline_width", Number(event.target.value))} disabled={loading} />
+                                <span>
+                                  Outline width: {textStyle.outline_width}px
+                                </span>
+                                <input
+                                  type="range"
+                                  min="1"
+                                  max="8"
+                                  value={textStyle.outline_width}
+                                  onChange={(event) =>
+                                    updateTextStyle(
+                                      "outline_width",
+                                      Number(event.target.value)
+                                    )
+                                  }
+                                  disabled={loading}
+                                />
                               </label>
                             </>
                           )}
@@ -1782,13 +2651,40 @@ export default function App() {
                               <label className="style-field color-field">
                                 <span>Shadow colour</span>
                                 <div className="color-input-wrap">
-                                  <input type="color" value={textStyle.shadow_color} onChange={(event) => updateTextStyle("shadow_color", event.target.value)} disabled={loading} />
-                                  <code>{textStyle.shadow_color.toUpperCase()}</code>
+                                  <input
+                                    type="color"
+                                    value={textStyle.shadow_color}
+                                    onChange={(event) =>
+                                      updateTextStyle(
+                                        "shadow_color",
+                                        event.target.value
+                                      )
+                                    }
+                                    disabled={loading}
+                                  />
+                                  <code>
+                                    {textStyle.shadow_color.toUpperCase()}
+                                  </code>
                                 </div>
                               </label>
+
                               <label className="style-field">
-                                <span>Shadow blur: {textStyle.shadow_blur}px</span>
-                                <input type="range" min="0" max="15" value={textStyle.shadow_blur} onChange={(event) => updateTextStyle("shadow_blur", Number(event.target.value))} disabled={loading} />
+                                <span>
+                                  Shadow blur: {textStyle.shadow_blur}px
+                                </span>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max="15"
+                                  value={textStyle.shadow_blur}
+                                  onChange={(event) =>
+                                    updateTextStyle(
+                                      "shadow_blur",
+                                      Number(event.target.value)
+                                    )
+                                  }
+                                  disabled={loading}
+                                />
                               </label>
                             </>
                           )}
@@ -1799,8 +2695,12 @@ export default function App() {
                             <h4>Live Preview</h4>
                             <span>Approximate preview</span>
                           </div>
+
                           <div className="live-preview-box">
-                            <div className="live-preview-text" style={getPreviewStyle()}>
+                            <div
+                              className="live-preview-text"
+                              style={getPreviewStyle()}
+                            >
                               {replacement || "Your replacement text"}
                             </div>
                           </div>
@@ -1811,43 +2711,85 @@ export default function App() {
                           onClick={applyReplacement}
                           disabled={loading || !replacement.trim()}
                         >
-                          {loading ? "Applying..." : "Remove Old Text & Apply New Style"}
+                          {loading
+                            ? "Applying..."
+                            : "Remove Old Text & Apply New Style"}
                         </button>
-                      <button
-                        type="button"
-                        className="remove-button"
-                        onClick={deleteText}
-                        disabled={loading}
-                      >
-                        {loading ? "Deleting..." : "Delete Text"}
-                      </button>
+
+                        <button
+                          type="button"
+                          className="remove-button"
+                          onClick={deleteText}
+                          disabled={loading}
+                        >
+                          {loading ? "Deleting..." : "Delete Text"}
+                        </button>
                       </div>
                     </>
                   )}
 
                   {!detectedText.length && (
-                    <p className="image-hint">No text regions yet. Click Detect Text to scan the current image.</p>
+                    <p className="image-hint">
+                      No text regions yet. Click Detect Text to scan the
+                      current image.
+                    </p>
                   )}
                 </div>
               )}
 
               {tool !== "text" && (
                 <div className="action-buttons">
-                  <button className="detect-button" onClick={removeObject} disabled={loading}>
-                    {loading ? "Processing..." : "Remove Selected Object"}
+                  <button
+                    className="detect-button"
+                    onClick={removeObject}
+                    disabled={loading}
+                  >
+                    {loading
+                      ? "Processing..."
+                      : "Remove Selected Object"}
                   </button>
-                  <button className="remove-button" onClick={resetSelection} disabled={loading}>
+
+                  <button
+                    className="remove-button"
+                    onClick={resetSelection}
+                    disabled={loading}
+                  >
                     Clear Selection
                   </button>
                 </div>
               )}
 
               <div className="action-buttons history-actions">
-                <button className="remove-button" onClick={undo} disabled={!canUndo || loading}>↶ Undo</button>
-                <button className="remove-button" onClick={redo} disabled={!canRedo || loading}>↷ Redo</button>
-                <button className="remove-button" onClick={resetAll} disabled={!canUndo || loading}>Reset Original</button>
+                <button
+                  className="remove-button"
+                  onClick={undo}
+                  disabled={!canUndo || loading}
+                >
+                  ↶ Undo
+                </button>
+
+                <button
+                  className="remove-button"
+                  onClick={redo}
+                  disabled={!canRedo || loading}
+                >
+                  ↷ Redo
+                </button>
+
+                <button
+                  className="remove-button"
+                  onClick={resetAll}
+                  disabled={!canUndo || loading}
+                >
+                  Reset Original
+                </button>
+
                 {historyIndex > 0 && (
-                  <button className="download-button" onClick={handleDownload} disabled={loading}>
+                  <button
+                    className="download-button"
+                    onClick={() => openDownloadDialog("edited")}
+                    disabled={loading}
+                  >
                     Download Edited
                   </button>
                 )}
@@ -1855,21 +2797,36 @@ export default function App() {
 
               {historyIndex > 0 && (
                 <div className="comparison-panel">
-                  <button className="remove-button" onClick={() => setShowCompare((value) => !value)}>
-                    {showCompare ? "Hide Comparison" : "Compare Original & Edited"}
+                  <button
+                    className="remove-button"
+                    onClick={() =>
+                      setShowCompare((value) => !value)
+                    }
+                  >
+                    {showCompare
+                      ? "Hide Comparison"
+                      : "Compare Original & Edited"}
                   </button>
 
                   {showCompare && (
                     <div className="comparison-images">
                       <div className="image-comparison">
                         <img src={originalImage} alt="Original" />
+
                         <img
                           src={currentImage}
                           alt="Edited comparison"
-                          style={{ clipPath: `inset(0 0 0 ${compareValue}%)` }}
+                          style={{
+                            clipPath: `inset(0 0 0 ${compareValue}%)`,
+                          }}
                         />
-                        <div className="comparison-divider" style={{ left: `${compareValue}%` }} />
+
+                        <div
+                          className="comparison-divider"
+                          style={{ left: `${compareValue}%` }}
+                        />
                       </div>
+
                       <label>
                         Move slider to compare
                         <input
@@ -1877,7 +2834,9 @@ export default function App() {
                           min="0"
                           max="100"
                           value={compareValue}
-                          onChange={(event) => setCompareValue(Number(event.target.value))}
+                          onChange={(event) =>
+                            setCompareValue(Number(event.target.value))
+                          }
                         />
                       </label>
                     </div>
@@ -1886,44 +2845,114 @@ export default function App() {
               )}
 
               <div className="original-download">
-                <button className="download-button" onClick={handleDownload} disabled={loading}>
+                <button
+                  className="download-button"
+                  onClick={() => openDownloadDialog("current")}
+                  disabled={loading}
+                >
                   Download Current Image
                 </button>
               </div>
             </>
           )}
 
-          {message && <p className="status-message" role="status">{message}</p>}
+          {message && (
+            <p className="status-message" role="status">
+              {message}
+            </p>
+          )}
+
+          {downloadDialog && (
+            <div className="download-dialog-backdrop">
+              <form
+                className="download-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="download-dialog-title"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleDownload();
+                }}
+              >
+                <h3 id="download-dialog-title">
+                  Download {downloadDialog === "edited" ? "Edited" : "Current"} Image
+                </h3>
+
+                <label className="download-format-field">
+                  File format
+                  <select
+                    value={downloadFormat}
+                    onChange={(event) => setDownloadFormat(event.target.value)}
+                  >
+                    <option value="eps">EPS</option>
+                    <option value="ai">AI</option>
+                    <option value="png">PNG</option>
+                    <option value="jpg">JPG</option>
+                  </select>
+                </label>
+
+                <p className="download-format-note">
+                  EPS and AI files contain a raster image in an Illustrator-compatible
+                  PostScript format.
+                </p>
+
+                <div className="download-dialog-actions">
+                  <button
+                    className="remove-button"
+                    type="button"
+                    onClick={() => setDownloadDialog("")}
+                  >
+                    Cancel
+                  </button>
+                  <button className="download-button" type="submit">
+                    OK
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </section>
 
         <section className="features">
           <h2>Everything in one workspace</h2>
+
           <div className="feature-grid">
             <div className="feature-card">
               <span>✦</span>
               <h3>AI Object Selection</h3>
               <p>Click an object to select it with MobileSAM.</p>
             </div>
+
             <div className="feature-card">
               <span>🎨</span>
               <h3>Smart Color Selection</h3>
-              <p>Select matching colours without manually painting every pixel.</p>
+              <p>
+                Select matching colours without manually painting every
+                pixel.
+              </p>
             </div>
+
             <div className="feature-card">
               <span>⌁</span>
               <h3>Precise Refinement</h3>
               <p>Use brush and eraser tools to refine the selection.</p>
             </div>
+
             <div className="feature-card">
               <span>T</span>
               <h3>Manual Text Styling</h3>
-              <p>Choose fonts, colours, spacing, alignment, letter height, and text effects.</p>
+              <p>
+                Choose fonts, colours, spacing, alignment, letter height,
+                and text effects.
+              </p>
             </div>
           </div>
         </section>
       </main>
 
-      <footer className="footer">PixelMind — AI Image Editing</footer>
+      <footer className="footer">
+        PixelMind — AI Image Editing
+      </footer>
     </div>
   );
 }

@@ -1,8 +1,10 @@
+
 import os
 import re
 import uuid
 import threading
 
+import cv2
 import numpy as np
 import pytesseract
 import easyocr
@@ -22,6 +24,10 @@ from werkzeug.utils import secure_filename
 
 from config import UPLOAD_FOLDER, OUTPUT_FOLDER, MAX_CONTENT_LENGTH
 from utils.image_processor import allowed_file, get_image_info
+from utils.illustration_inpainter import (
+    LineartModelUnavailable,
+    inpaint_illustration,
+)
 
 
 # ==================================================
@@ -48,6 +54,8 @@ app = Flask(__name__)
 CORS(app)
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
 
+RESTORATION_MODES = ("photo", "illustration")
+
 sam_predictor = None
 lama_model = None
 easyocr_reader = None
@@ -55,6 +63,16 @@ easyocr_reader = None
 sam_lock = threading.Lock()
 lama_lock = threading.Lock()
 easyocr_lock = threading.Lock()
+
+
+def parse_restoration_mode(data):
+    mode = data.get("restoration_mode", "photo")
+
+    if not isinstance(mode, str):
+        return None
+
+    mode = mode.strip().lower()
+    return mode if mode in RESTORATION_MODES else None
 
 
 # ==================================================
@@ -110,6 +128,209 @@ def load_lama():
             print("LaMa loaded successfully.")
 
     return lama_model
+
+
+def estimate_smooth_background(image, mask):
+    source = np.asarray(image.convert("RGB"), dtype=np.float32)
+    region = np.asarray(mask.convert("L"), dtype=np.uint8) > 0
+    bbox = mask.getbbox()
+
+    if bbox is None:
+        return None, float("inf")
+
+    left, top, right, bottom = bbox
+    radius = min(32, max(8, max(right - left, bottom - top) // 4))
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (radius * 2 + 1, radius * 2 + 1)
+    )
+    halo = cv2.dilate(region.astype(np.uint8), kernel) > 0
+    distances = cv2.distanceTransform(
+        (~region).astype(np.uint8),
+        cv2.DIST_L2,
+        5
+    )
+    ring = halo & ~region & (distances <= radius)
+    sample_y, sample_x = np.nonzero(ring)
+
+    if len(sample_x) < 24:
+        return None, float("inf")
+
+    if len(sample_x) > 50000:
+        sample_indices = np.linspace(
+            0,
+            len(sample_x) - 1,
+            50000,
+            dtype=np.int32
+        )
+        sample_y = sample_y[sample_indices]
+        sample_x = sample_x[sample_indices]
+
+    region_y, region_x = np.nonzero(region)
+    center_x = float(region_x.mean())
+    center_y = float(region_y.mean())
+    scale = float(max(right - left, bottom - top, 1))
+
+    sample_u = (sample_x - center_x) / scale
+    sample_v = (sample_y - center_y) / scale
+    sample_features = np.column_stack((
+        np.ones_like(sample_u),
+        sample_u,
+        sample_v,
+        sample_u * sample_u,
+        sample_u * sample_v,
+        sample_v * sample_v
+    ))
+    weights = 1.0 / np.sqrt(1.0 + distances[sample_y, sample_x])
+    weighted_features = sample_features * weights[:, None]
+    coefficients = []
+
+    for channel in range(3):
+        channel_coefficients, _, rank, _ = np.linalg.lstsq(
+            weighted_features,
+            source[sample_y, sample_x, channel] * weights,
+            rcond=None
+        )
+
+        if rank < sample_features.shape[1]:
+            return None, float("inf")
+
+        coefficients.append(channel_coefficients)
+
+    border_prediction = np.column_stack([
+        sample_features @ channel_coefficients
+        for channel_coefficients in coefficients
+    ])
+    border_error = float(np.abs(
+        border_prediction - source[sample_y, sample_x]
+    ).mean())
+
+    region_u = (region_x - center_x) / scale
+    region_v = (region_y - center_y) / scale
+    region_features = np.column_stack((
+        np.ones_like(region_u),
+        region_u,
+        region_v,
+        region_u * region_u,
+        region_u * region_v,
+        region_v * region_v
+    ))
+    region_prediction = np.column_stack([
+        region_features @ channel_coefficients
+        for channel_coefficients in coefficients
+    ])
+
+    result = source.copy()
+    result[region] = np.clip(region_prediction, 0, 255)
+    return Image.fromarray(result.astype(np.uint8)), border_error
+
+
+def inpaint_background(
+    image,
+    mask,
+    feather_radius=3,
+    restoration_mode="photo"
+):
+    if feather_radius < 1:
+        raise ValueError("Feather radius must be positive")
+
+    if restoration_mode not in ("photo", "illustration"):
+        raise ValueError("Unsupported restoration mode")
+
+    if image.size != mask.size:
+        raise ValueError(
+            f"Image size {image.size} does not match mask size {mask.size}"
+        )
+
+    source = image.convert("RGB")
+    binary_mask = mask.convert("L").point(
+        lambda value: 255 if value > 0 else 0
+    )
+    bbox = binary_mask.getbbox()
+
+    if bbox is None:
+        raise ValueError("Inpainting mask is empty")
+
+    left, top, right, bottom = bbox
+    padding = max(64, max(right - left, bottom - top) // 2)
+    crop_left = max(0, left - padding)
+    crop_top = max(0, top - padding)
+    crop_right = min(source.width, right + padding)
+    crop_bottom = min(source.height, bottom + padding)
+    crop_box = (crop_left, crop_top, crop_right, crop_bottom)
+
+    cropped_image = source.crop(crop_box)
+    cropped_mask = binary_mask.crop(crop_box)
+    smooth_fill, border_error = estimate_smooth_background(
+        cropped_image,
+        cropped_mask
+    )
+
+    if smooth_fill is not None and border_error <= 1.5:
+        inpainted_crop = smooth_fill
+    elif restoration_mode == "illustration":
+        inpainted_crop = inpaint_illustration(
+            cropped_image,
+            cropped_mask
+        )
+    else:
+        lama = load_lama()
+
+        with lama_lock:
+            inpainted_crop = lama(cropped_image, cropped_mask)
+
+    if inpainted_crop is None:
+        raise RuntimeError("The inpainting backend returned no image")
+
+    if not isinstance(inpainted_crop, Image.Image):
+        inpainted_crop = Image.fromarray(np.asarray(inpainted_crop))
+
+    inpainted_crop = inpainted_crop.convert("RGB")
+    output_width, output_height = inpainted_crop.size
+    crop_width, crop_height = cropped_image.size
+
+    if (
+        output_width < crop_width
+        or output_height < crop_height
+        or output_width - crop_width > 7
+        or output_height - crop_height > 7
+    ):
+        raise ValueError(
+            "Inpainting output dimensions do not match the input crop: "
+            f"output={inpainted_crop.size}, input={cropped_image.size}"
+        )
+
+    if inpainted_crop.size != cropped_image.size:
+        inpainted_crop = inpainted_crop.crop(
+            (0, 0, crop_width, crop_height)
+        )
+
+    if feather_radius == 1:
+        blend_mask = cropped_mask
+    else:
+        mask_array = np.asarray(cropped_mask, dtype=np.uint8)
+        distances = cv2.distanceTransform(
+            mask_array,
+            cv2.DIST_L2,
+            5
+        )
+        transition = np.clip(
+            (distances - 1.0) / (feather_radius - 1.0),
+            0.0,
+            1.0
+        )
+        transition = transition * transition * (3.0 - 2.0 * transition)
+        blend_mask = Image.fromarray(
+            np.round(transition * 255).astype(np.uint8)
+        )
+
+    result = source.copy()
+    result.paste(
+        inpainted_crop,
+        (crop_left, crop_top),
+        blend_mask
+    )
+    return result
 
 
 def load_easyocr_reader():
@@ -215,10 +436,10 @@ def is_valid_ocr_word(word, confidence, width, height):
 
     has_letter_or_number = any(c.isalnum() for c in cleaned)
 
-    if has_letter_or_number:
-        return confidence >= 25 and height >= 4 and width >= 2
+    if not has_letter_or_number:
+        return False
 
-    return confidence >= 55 and height >= 8 and width >= 5
+    return confidence >= 25 and height >= 4 and width >= 2
 
 
 def recognize_text_crop(crop):
@@ -373,15 +594,8 @@ def run_ocr_passes(image):
 
     image_width, image_height = image.size
 
-    scale = 2 if max(image_width, image_height) < 1800 else 1
-
-    if scale > 1:
-        working = image.resize(
-            (image_width * scale, image_height * scale),
-            Image.Resampling.LANCZOS
-        )
-    else:
-        working = image.copy()
+    scale = 1
+    working = image
 
     image_array = np.array(working.convert("RGB"))
 
@@ -390,11 +604,12 @@ def run_ocr_passes(image):
             image_array,
             detail=1,
             paragraph=False,
+            batch_size=1,
             text_threshold=0.5,
             low_text=0.3,
             link_threshold=0.3,
-            canvas_size=2560,
-            mag_ratio=1.5
+            canvas_size=1024,
+            mag_ratio=1.0
         )
 
     detections = []
@@ -429,6 +644,19 @@ def run_ocr_passes(image):
         width = x2 - x
         height = y2 - y
 
+        try:
+            easyocr_confidence = float(easyocr_confidence) * 100
+        except (TypeError, ValueError):
+            continue
+
+        if not is_valid_ocr_word(
+            easyocr_text,
+            easyocr_confidence,
+            width,
+            height
+        ):
+            continue
+
         crop_padding_x = max(2, int(width * 0.04))
         crop_padding_y = max(2, int(height * 0.08))
 
@@ -448,11 +676,16 @@ def run_ocr_passes(image):
             confidence = tesseract_result["confidence"]
         else:
             recognized_text = easyocr_text
-            confidence = float(easyocr_confidence) * 100
+            confidence = easyocr_confidence
 
         recognized_text = recognized_text.strip()
 
-        if not recognized_text:
+        if not is_valid_ocr_word(
+            recognized_text,
+            confidence,
+            width,
+            height
+        ):
             continue
 
         alternatives = []
@@ -1217,7 +1450,6 @@ def upload_image():
     extension = os.path.splitext(filename)[1].lower()
     unique_id = uuid.uuid4().hex
 
-    # Convert EPS, TIF and TIFF into PNG
     if extension in {".eps", ".tif", ".tiff"}:
         temporary_filename = f"{unique_id}{extension}"
         temporary_path = os.path.join(
@@ -1263,7 +1495,6 @@ def upload_image():
             if os.path.exists(temporary_path):
                 os.remove(temporary_path)
 
-    # Normal PNG, JPG, JPEG and WEBP upload
     unique_filename = f"{unique_id}{extension}"
     file_path = os.path.join(UPLOAD_FOLDER, unique_filename)
 
@@ -1348,6 +1579,10 @@ def detect_text():
 @app.route("/api/preservation/replace", methods=["POST"])
 def replace_text():
     data = request.get_json(silent=True) or {}
+    restoration_mode = parse_restoration_mode(data)
+
+    if restoration_mode is None:
+        return jsonify({"error": "Invalid restoration mode"}), 400
 
     filename = data.get("filename") or data.get("source_filename")
     replacement_text = str(
@@ -1478,14 +1713,12 @@ def replace_text():
             fill=255
         )
 
-        lama = load_lama()
-
-        print("Removing old text with LaMa...")
-
-        with lama_lock:
-            cleaned_image = lama(original, mask)
-
-        cleaned_image = cleaned_image.convert("RGB")
+        print(f"Removing old text with {restoration_mode} restoration...")
+        cleaned_image = inpaint_background(
+            original,
+            mask,
+            restoration_mode=restoration_mode
+        )
 
         if requested_font_size == 0:
             font_size = max(
@@ -1594,6 +1827,9 @@ def replace_text():
             }
         })
 
+    except LineartModelUnavailable as error:
+        app.logger.warning("Illustration restoration unavailable: %s", error)
+        return jsonify({"error": str(error)}), 503
     except Exception as error:
         app.logger.exception("Text replacement failed")
 
@@ -1763,6 +1999,10 @@ def add_new_text():
 @app.route("/api/preservation/inline-edit", methods=["POST"])
 def inline_edit_text():
     data = request.get_json(silent=True) or {}
+    restoration_mode = parse_restoration_mode(data)
+
+    if restoration_mode is None:
+        return jsonify({"error": "Invalid restoration mode"}), 400
 
     filename = data.get("filename") or data.get("source_filename")
     replacement_text = str(data.get("replacement_text", "")).strip()
@@ -1780,8 +2020,6 @@ def inline_edit_text():
         height = int(data.get("height"))
         target_x = int(data.get("target_x", x))
 
-        # Keep detected text at its original vertical position.
-        # Only horizontal movement is allowed.
         target_y = y
 
     except (TypeError, ValueError):
@@ -1873,14 +2111,14 @@ def inline_edit_text():
             fill=255
         )
 
-        lama = load_lama()
-
-        print("Removing original text for inline editing...")
-
-        with lama_lock:
-            cleaned_image = lama(original, mask)
-
-        cleaned_image = cleaned_image.convert("RGB")
+        print(
+            f"Removing original text with {restoration_mode} restoration..."
+        )
+        cleaned_image = inpaint_background(
+            original,
+            mask,
+            restoration_mode=restoration_mode
+        )
 
         font = get_replacement_font(
             font_family,
@@ -1930,6 +2168,9 @@ def inline_edit_text():
             }
         })
 
+    except LineartModelUnavailable as error:
+        app.logger.warning("Illustration restoration unavailable: %s", error)
+        return jsonify({"error": str(error)}), 503
     except Exception as error:
         app.logger.exception("Inline text editing failed")
 
@@ -1940,15 +2181,23 @@ def inline_edit_text():
 
 
 # ==================================================
-# OBJECT SELECTION WITH MOBILESAM
+# DELETE TEXT
+# ==================================================
+# ==================================================
+# DELETE TEXT
 # ==================================================
 
 @app.route("/api/preservation/delete-text", methods=["POST"])
 def delete_text():
     try:
         data = request.get_json(silent=True) or {}
+        restoration_mode = parse_restoration_mode(data)
+
+        if restoration_mode is None:
+            return jsonify({"error": "Invalid restoration mode"}), 400
 
         filename = data.get("source_filename") or data.get("filename")
+
         if not filename:
             return jsonify({"error": "Source filename is required"}), 400
 
@@ -1964,7 +2213,8 @@ def delete_text():
             return jsonify({"error": "Invalid text selection size"}), 400
 
         source_path = get_safe_source_path(filename)
-        if not source_path or not os.path.isfile(source_path):
+
+        if not source_path:
             return jsonify({"error": "Source image not found"}), 404
 
         with Image.open(source_path) as source:
@@ -1979,30 +2229,142 @@ def delete_text():
         ):
             return jsonify({"error": "Selected text is outside the image"}), 400
 
-        # Create a mask around the selected text.
-        padding_x = max(3, int(width * 0.08))
-        padding_y = max(3, int(height * 0.20))
+        text_crop = original.crop(
+            (x, y, x + width, y + height)
+        )
 
-        left = max(0, x - padding_x)
-        top = max(0, y - padding_y)
-        right = min(image_width, x + width + padding_x)
-        bottom = min(image_height, y + height + padding_y)
+        character_boxes = ""
+        mask_mode = "character_boxes"
 
-        mask = Image.new("L", original.size, 0)
-        draw = ImageDraw.Draw(mask)
-        draw.rectangle((left, top, right, bottom), fill=255)
+        try:
+            character_boxes = pytesseract.image_to_boxes(
+                text_crop,
+                lang="eng",
+                config="--oem 3 --psm 6"
+            )
+        except (
+            pytesseract.TesseractNotFoundError,
+            pytesseract.TesseractError
+        ) as error:
+            app.logger.warning(
+                "Character-level OCR failed; using the selected text region: %s",
+                error
+            )
+            mask_mode = "selection_rectangle"
 
-        # Remove the selected text using LaMa.
-        lama = load_lama()
-        with lama_lock:
-            result = lama(original, mask)
+        context_x = max(100, width)
+        context_y = max(100, height)
 
-        if result is None:
-            return jsonify({"error": "Text removal failed"}), 500
+        crop_left = max(0, x - context_x)
+        crop_top = max(0, y - context_y)
+        crop_right = min(image_width, x + width + context_x)
+        crop_bottom = min(image_height, y + height + context_y)
+
+        cropped_image = original.crop(
+            (crop_left, crop_top, crop_right, crop_bottom)
+        ).convert("RGB")
+
+        crop_size = cropped_image.size
+
+        cropped_mask = Image.new("L", crop_size, 0)
+        mask_draw = ImageDraw.Draw(cropped_mask)
+
+        character_count = 0
+
+        for line in character_boxes.splitlines():
+            parts = line.split()
+
+            if len(parts) < 5:
+                continue
+
+            try:
+                _, left, bottom, right, top = parts[:5]
+
+                left = int(left)
+                bottom = int(bottom)
+                right = int(right)
+                top = int(top)
+
+            except (TypeError, ValueError):
+                continue
+
+            char_left = x + left - crop_left
+            char_right = x + right - crop_left
+            char_top = y + (height - top) - crop_top
+            char_bottom = y + (height - bottom) - crop_top
+
+            char_left = max(0, min(char_left, crop_size[0]))
+            char_right = max(0, min(char_right, crop_size[0]))
+            char_top = max(0, min(char_top, crop_size[1]))
+            char_bottom = max(0, min(char_bottom, crop_size[1]))
+
+            if char_right <= char_left or char_bottom <= char_top:
+                continue
+
+            mask_draw.rectangle(
+                (
+                    char_left,
+                    char_top,
+                    char_right - 1,
+                    char_bottom - 1
+                ),
+                fill=255
+            )
+
+            character_count += 1
+
+        if character_count == 0:
+            mask_mode = "selection_rectangle"
+            mask_draw.rectangle(
+                (
+                    x - crop_left,
+                    y - crop_top,
+                    x + width - 1 - crop_left,
+                    y + height - 1 - crop_top
+                ),
+                fill=255
+            )
+            app.logger.warning(
+                "Character OCR found no boxes; using the selected text region"
+            )
+        else:
+            cropped_mask = cropped_mask.filter(
+                ImageFilter.MaxFilter(5)
+            )
+
+        cropped_mask = cropped_mask.convert("L")
+
+        if cropped_mask.getbbox() is None:
+            return jsonify({
+                "error": "No text pixels were identified"
+            }), 422
+
+        print(
+            f"Removing selected text with a {mask_mode} mask and "
+            f"{restoration_mode} restoration..."
+        )
+
+        result_crop = inpaint_background(
+            cropped_image,
+            cropped_mask,
+            feather_radius=2,
+            restoration_mode=restoration_mode
+        )
+
+        result = original.copy()
+
+        result.paste(
+            result_crop,
+            (crop_left, crop_top)
+        )
 
         output_filename = f"edited_{uuid.uuid4().hex}.png"
-        output_path = os.path.join(OUTPUT_FOLDER, output_filename)
-        result.convert("RGB").save(output_path, format="PNG")
+        output_path = os.path.join(
+            OUTPUT_FOLDER,
+            output_filename
+        )
+
+        result.save(output_path, format="PNG")
 
         output_url = f"/api/outputs/{output_filename}"
 
@@ -2013,15 +2375,24 @@ def delete_text():
             "edited_filename": output_filename,
             "edited_url": output_url,
             "output_filename": output_filename,
-            "output_url": output_url
+            "output_url": output_url,
+            "mask_mode": mask_mode,
+            "restoration_mode": restoration_mode
         })
 
+    except LineartModelUnavailable as error:
+        app.logger.warning("Illustration restoration unavailable: %s", error)
+        return jsonify({"error": str(error)}), 503
     except Exception as error:
         app.logger.exception("Text deletion failed")
+
         return jsonify({
             "error": "Could not delete the selected text",
             "details": str(error)
         }), 500
+# ==================================================
+# OBJECT SELECTION WITH MOBILESAM
+# ==================================================
 
 @app.route("/api/object-removal/select", methods=["POST"])
 def select_object():
@@ -2164,6 +2535,10 @@ def remove_object():
         request.form.get("source_filename")
         or request.form.get("filename", "")
     )
+    restoration_mode = parse_restoration_mode(request.form)
+
+    if restoration_mode is None:
+        return jsonify({"error": "Invalid restoration mode"}), 400
 
     file_path = get_safe_source_path(source_filename)
 
@@ -2191,12 +2566,12 @@ def remove_object():
         if mask.getbbox() is None:
             return jsonify({"error": "Selection mask is empty"}), 400
 
-        lama = load_lama()
-
-        print("Removing selected object with LaMa...")
-
-        with lama_lock:
-            result = lama(original, mask)
+        print(f"Removing selected object with {restoration_mode} restoration...")
+        result = inpaint_background(
+            original,
+            mask,
+            restoration_mode=restoration_mode
+        )
 
         output_filename = f"edited_{uuid.uuid4().hex}.png"
         output_path = os.path.join(OUTPUT_FOLDER, output_filename)
@@ -2216,11 +2591,15 @@ def remove_object():
             "edited_filename": output_filename,
             "edited_url": output_url,
             "output_filename": output_filename,
-            "output_url": output_url
+            "output_url": output_url,
+            "restoration_mode": restoration_mode
         })
 
+    except LineartModelUnavailable as error:
+        app.logger.warning("Illustration restoration unavailable: %s", error)
+        return jsonify({"error": str(error)}), 503
     except Exception as error:
-        app.logger.exception("LaMa object removal failed")
+        app.logger.exception("Object removal failed")
 
         return jsonify({
             "error": "Object removal failed",

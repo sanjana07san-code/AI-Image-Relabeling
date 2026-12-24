@@ -205,6 +205,32 @@ Install MobileSAM:
 pip install git+https://github.com/ChaoningZhang/MobileSAM.git
 ```
 
+### Optional illustration restoration
+
+Photo / texture mode remains the default and uses the existing LaMa workflow.
+For illustrations and line art, install the optional dependencies:
+
+```powershell
+pip install -r backend\requirements-illustration.txt
+```
+
+Then choose **Illustration / line art** under **Background restoration** in
+the editor. On first use, the backend downloads the Stable Diffusion inpainting
+and Canny ControlNet models into the Hugging Face cache; this requires an
+internet connection and several GB of storage. CPU inference is supported but
+can be very slow. A CUDA-enabled PyTorch installation is used automatically
+when available.
+
+The selected models are `stable-diffusion-v1-5/stable-diffusion-inpainting`
+and `lllyasviel/control_v11p_sd15_canny`; their revisions are pinned in
+`backend/utils/illustration_inpainter.py`.
+
+The illustration mode guides inpainting with surrounding Canny edges, clears
+the selected region from that guide, and composites generated pixels only
+inside the selected mask. It can invent plausible details where the original
+content was hidden, so inspect results before using them. The model licenses
+are CreativeML OpenRAIL-M and OpenRAIL; review their terms for your use case.
+
 ### Tesseract configuration
 
 Install Tesseract OCR for Windows.
