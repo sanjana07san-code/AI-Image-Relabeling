@@ -1525,8 +1525,9 @@ export default function App() {
     if (!point) return;
 
     const dx = point.x - drag.startX;
+    const dy = point.y - drag.startY;
 
-    if (Math.abs(dx) > 2) {
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
       drag.moved = true;
     }
 
@@ -1536,13 +1537,19 @@ export default function App() {
       0,
       imageDimensions.width - Number(drag.item.width)
     );
+    const maxY = Math.max(
+      0,
+      imageDimensions.height - Number(drag.item.height)
+    );
 
     drag.targetX = Math.max(
       0,
       Math.min(maxX, drag.originalX + dx)
     );
-
-    drag.targetY = drag.originalY;
+    drag.targetY = Math.max(
+      0,
+      Math.min(maxY, drag.originalY + dy)
+    );
 
     setDetectedText((previous) =>
       previous.map((item, index) =>
@@ -1550,7 +1557,7 @@ export default function App() {
           ? {
               ...item,
               displayX: drag.targetX,
-              displayY: drag.originalY,
+              displayY: drag.targetY,
             }
           : item
       )
@@ -1563,11 +1570,11 @@ export default function App() {
 
     if (!drag || !drag.moved) return;
 
-    const { item, index, targetX } = drag;
-    const targetY = Number(item.y);
+    const { item, index, targetX, targetY } = drag;
 
     if (
-      Math.round(targetX) === Math.round(Number(item.x))
+      Math.round(targetX) === Math.round(Number(item.x)) &&
+      Math.round(targetY) === Math.round(Number(item.y))
     ) {
       setDetectedText((previous) =>
         previous.map((region, regionIndex) => {
@@ -1584,7 +1591,7 @@ export default function App() {
     }
 
     setLoading(true);
-    setMessage("Moving text horizontally...");
+    setMessage("Moving text...");
 
     try {
       const response = await fetch(
@@ -1620,7 +1627,7 @@ export default function App() {
         x: targetX,
         y: targetY,
       });
-      setMessage("Text moved horizontally successfully.");
+      setMessage("Text moved successfully.");
     } catch (error) {
       setDetectedText((previous) =>
         previous.map((region, regionIndex) => {
@@ -2413,7 +2420,7 @@ export default function App() {
                 {tool === "eraser" &&
                   "Draw over selected areas to remove them from the selection."}
                 {tool === "text" &&
-                  "Click Detect Text to find text. Double-click a detected region, then click Edit to replace it. Drag a box left or right to move its text."}
+                  "Click Detect Text to find text. Double-click a detected region, then click Edit to replace it. Drag a box in any direction to move its text."}
                 {tool === "addText" &&
                   "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
               </p>
