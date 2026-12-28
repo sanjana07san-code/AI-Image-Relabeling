@@ -1,5 +1,5 @@
 ﻿
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { uploadImage, getImageUrl } from "./api";
 import "./App.css";
 
@@ -15,6 +15,45 @@ function apiUrl(path) {
   if (!path) return "";
   if (path.startsWith("http://") || path.startsWith("https://")) return path;
   return `${API}${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
+function fitInlineTextFontSize(text, style, width, height, scale) {
+  const fontSize = Number(style?.font_size);
+  const baseSize = fontSize * scale;
+
+  if (!Number.isFinite(baseSize) || baseSize <= 0 || !text) {
+    return Math.max(1, baseSize || 1);
+  }
+
+  const context = document.createElement("canvas").getContext("2d");
+
+  if (!context) {
+    return Math.max(1, baseSize);
+  }
+
+  const fontWeight =
+    style.font_weight === "extra-bold" ? 900 : style.font_weight;
+  context.font = `${style.font_style} ${fontWeight} ${baseSize}px "${style.font_family}"`;
+
+  const metrics = context.measureText(text);
+  const letterSpacing =
+    Math.max(0, text.length - 1) *
+    Number(style.letter_spacing || 0) *
+    scale;
+  const textWidth = metrics.width + letterSpacing;
+  const textHeight =
+    (metrics.actualBoundingBoxAscent || baseSize) +
+    (metrics.actualBoundingBoxDescent || 0);
+  const availableWidth = Math.max(1, width * scale - 2);
+  const availableHeight = Math.max(1, height * scale - 2);
+  const verticalScale = Number(style.vertical_scale || 100) / 100;
+  const fitScale = Math.min(
+    1,
+    availableWidth / Math.max(1, textWidth),
+    availableHeight / Math.max(1, textHeight * verticalScale)
+  );
+
+  return Math.max(1, baseSize * fitScale);
 }
 
 const DEFAULT_TEXT_STYLE = {
@@ -49,6 +88,7 @@ export default function App() {
   const [restorationMode, setRestorationMode] = useState("photo");
 
   const [detectedText, setDetectedText] = useState([]);
+  const [ocrStatus, setOcrStatus] = useState("idle");
   const [selectedText, setSelectedText] = useState(null);
   const [replacement, setReplacement] = useState("");
   const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
@@ -56,14 +96,23 @@ export default function App() {
     width: 0,
     height: 0,
   });
+  const [imageDisplayScale, setImageDisplayScale] = useState(1);
 
   const [inlineEditor, setInlineEditor] = useState(null);
+  const [editOptionItem, setEditOptionItem] = useState(null);
   const [newText, setNewText] = useState("New Text");
   const [newTextBox, setNewTextBox] = useState(null);
   const [newTextDragging, setNewTextDragging] = useState(false);
 
   const newTextDragRef = useRef(null);
   const inlineEditSnapshotRef = useRef(null);
+  const inlineEditRequestRef = useRef(0);
+  const textStyleOverridesRef = useRef({});
+  const ocrRequestRef = useRef({
+    filename: "",
+    status: "idle",
+    token: 0,
+  });
 
   const [loading, setLoading] = useState(false);
   const [drawing, setDrawing] = useState(false);
@@ -99,13 +148,71 @@ export default function App() {
   }, [preview]);
 
   useEffect(() => {
-    if (inlineEditor) {
-      requestAnimationFrame(() => inlineInputRef.current?.focus());
+    if (inlineEditor?.status === "ready") {
+      requestAnimationFrame(() => {
+        const input = inlineInputRef.current;
+        if (!input) return;
+
+        input.focus();
+        const cursorPosition = input.value.length;
+        input.setSelectionRange(cursorPosition, cursorPosition);
+      });
     }
-  }, [inlineEditor]);
+  }, [inlineEditor?.status, inlineEditor?.requestToken]);
+
+  useEffect(() => {
+    const image = imageRef.current;
+
+    if (!image || !imageDimensions.width) return undefined;
+
+    const measureScale = () => {
+      const nextScale =
+        image.getBoundingClientRect().width / imageDimensions.width;
+
+      setImageDisplayScale((currentScale) =>
+        Math.abs(currentScale - nextScale) < 0.001
+          ? currentScale
+          : nextScale
+      );
+    };
+
+    const frame = requestAnimationFrame(measureScale);
+    window.addEventListener("resize", measureScale);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measureScale);
+    };
+  }, [zoom, imageDimensions.width, currentImage]);
 
   function updateTextStyle(key, value) {
     setTextStyle((previous) => ({ ...previous, [key]: value }));
+
+    const styleOverrides = { ...textStyleOverridesRef.current };
+    if (key === "font_size" && Number(value) === 0) {
+      delete styleOverrides[key];
+    } else {
+      styleOverrides[key] = value;
+    }
+    textStyleOverridesRef.current = styleOverrides;
+
+    setInlineEditor((previous) => {
+      if (!previous) return previous;
+
+      const detectedStyle =
+        previous.detectedStyle || previous.style || {};
+      const style = { ...detectedStyle, ...styleOverrides };
+
+      if (key === "font_size" && Number(value) === 0) {
+        style.font_size = detectedStyle.font_size;
+      }
+
+      return {
+        ...previous,
+        style,
+        styleOverrides,
+      };
+    });
   }
 
   function placeNewText(point) {
@@ -282,7 +389,17 @@ export default function App() {
   }
 
   function resetTextStyle() {
+    textStyleOverridesRef.current = {};
     setTextStyle(DEFAULT_TEXT_STYLE);
+    setInlineEditor((previous) =>
+      previous
+        ? {
+            ...previous,
+            styleOverrides: {},
+            style: previous.detectedStyle || previous.style,
+          }
+        : previous
+    );
   }
 
   function clearMask() {
@@ -480,8 +597,19 @@ export default function App() {
     }
   }
 
+  function resetTextDetection() {
+    ocrRequestRef.current = {
+      filename: "",
+      status: "idle",
+      token: ocrRequestRef.current.token + 1,
+    };
+    setOcrStatus("idle");
+  }
+
   function handleFileChange(selectedFile) {
     if (!selectedFile) return;
+    inlineEditRequestRef.current += 1;
+    setLoading(false);
 
     const extension = selectedFile.name
       .split(".")
@@ -516,10 +644,11 @@ export default function App() {
     setFilename("");
     setHistory([]);
     setHistoryIndex(0);
-    setDetectedText([]);
+    resetTextDetection();
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    setEditOptionItem(null);
     inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setNewText("New Text");
@@ -563,17 +692,20 @@ export default function App() {
       ]);
 
       setHistoryIndex(0);
+      resetTextDetection();
       setDetectedText([]);
       setSelectedText(null);
       setReplacement("");
       setInlineEditor(null);
+      setEditOptionItem(null);
       inlineEditSnapshotRef.current = null;
-      setMessage("Image uploaded successfully.");
+      setMessage("Image uploaded. Click Detect Text to scan this image.");
     } catch (error) {
       setMessage(error.message || "Image upload failed.");
     } finally {
       setLoading(false);
     }
+
   }
 
   async function loadMaskImage(maskUrl) {
@@ -752,7 +884,6 @@ export default function App() {
     if (!canUndo) return;
 
     setHistoryIndex((index) => index - 1);
-    setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
@@ -765,7 +896,6 @@ export default function App() {
     if (!canRedo) return;
 
     setHistoryIndex((index) => index + 1);
-    setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
@@ -783,7 +913,6 @@ export default function App() {
     if (!history.length) return;
 
     setHistoryIndex(0);
-    setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
@@ -821,13 +950,36 @@ export default function App() {
 
     setHistory(updatedHistory);
     setHistoryIndex(updatedHistory.length - 1);
-    setDetectedText([]);
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
     inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setShowCompare(false);
+  }
+
+  function isSameDetectedRegion(region, target) {
+    return (
+      region === target ||
+      (
+        Number(region.x) === Number(target.x) &&
+        Number(region.y) === Number(target.y) &&
+        region.text === target.text
+      )
+    );
+  }
+
+  function updateDetectedRegion(target, changes) {
+    setDetectedText((previous) =>
+      previous.map((region) => {
+        if (!isSameDetectedRegion(region, target)) return region;
+
+        const updated = { ...region, ...changes };
+        delete updated.displayX;
+        delete updated.displayY;
+        return updated;
+      })
+    );
   }
 
   async function removeObject() {
@@ -912,12 +1064,32 @@ export default function App() {
     }
   }
 
-  async function detectText() {
-    if (!currentFilename) {
+  async function detectTextForFilename(targetFilename) {
+    if (!targetFilename) {
       setMessage("Upload an image first.");
       return;
     }
 
+    const currentRequest = ocrRequestRef.current;
+
+    if (
+      currentRequest.filename === targetFilename &&
+      (
+        currentRequest.status === "loading" ||
+        currentRequest.status === "complete"
+      )
+    ) {
+      return;
+    }
+
+    const requestToken = currentRequest.token + 1;
+    ocrRequestRef.current = {
+      filename: targetFilename,
+      status: "loading",
+      token: requestToken,
+    };
+
+    setOcrStatus("loading");
     setLoading(true);
     setMessage("Detecting text...");
 
@@ -927,20 +1099,36 @@ export default function App() {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filename: currentFilename }),
+          body: JSON.stringify({ filename: targetFilename }),
         }
       );
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error || "Text detection failed.");
+        throw new Error(result?.error || "Text detection failed.");
       }
 
-      const regions =
-        result.detected_text || result.results || [];
+      if (ocrRequestRef.current.token !== requestToken) return;
+
+      const regions = Array.isArray(result?.detected_text)
+        ? result.detected_text
+        : Array.isArray(result?.results)
+          ? result.results
+          : null;
+
+      if (!regions) {
+        throw new Error("Text detection returned an invalid response.");
+      }
 
       setDetectedText(regions);
+      ocrRequestRef.current = {
+        filename: targetFilename,
+        status: "complete",
+        token: requestToken,
+      };
+      setOcrStatus("complete");
+      setTool("text");
       setSelectedText(null);
       setReplacement("");
       setInlineEditor(null);
@@ -950,10 +1138,24 @@ export default function App() {
         `Text detection completed. Found ${regions.length} regions.`
       );
     } catch (error) {
-      setMessage(error.message || "Text detection failed.");
+      if (ocrRequestRef.current.token === requestToken) {
+        ocrRequestRef.current = {
+          filename: targetFilename,
+          status: "error",
+          token: requestToken,
+        };
+        setOcrStatus("error");
+        setMessage(error.message || "Text detection failed.");
+      }
     } finally {
-      setLoading(false);
+      if (ocrRequestRef.current.token === requestToken) {
+        setLoading(false);
+      }
     }
+  }
+
+  async function detectText() {
+    await detectTextForFilename(filename);
   }
 
   async function applyReplacement() {
@@ -974,19 +1176,23 @@ export default function App() {
 
     try {
       const response = await fetch(
-        `${API}/api/preservation/replace`,
+        `${API}/api/preservation/inline-edit`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             filename: currentFilename,
             replacement_text: replacement.trim(),
+            original_text: selectedText.text || "",
             x: selectedText.x,
             y: selectedText.y,
             width: selectedText.width,
             height: selectedText.height,
+            target_x: selectedText.x,
+            target_y: selectedText.y,
+            original_color: selectedText.original_color,
+            style_overrides: { ...textStyleOverridesRef.current },
             restoration_mode: restorationMode,
-            ...textStyle,
           }),
         }
       );
@@ -1000,6 +1206,9 @@ export default function App() {
       }
 
       await addEditedVersion(result, "Text Edit");
+      updateDetectedRegion(selectedText, {
+        text: replacement.trim(),
+      });
       setMessage(
         "Text replaced successfully using your selected style."
       );
@@ -1045,6 +1254,16 @@ export default function App() {
       }
 
       await addEditedVersion(result, "Text Delete");
+      setDetectedText((previous) =>
+        previous.map((region) =>
+          isSameDetectedRegion(region, selectedText)
+            ? { ...region, removed: true }
+            : region
+        )
+      );
+      setSelectedText(null);
+      setReplacement("");
+      setEditOptionItem(null);
       setMessage("Selected text deleted successfully.");
     } catch (error) {
       setMessage(error.message || "Text deletion failed.");
@@ -1054,8 +1273,9 @@ export default function App() {
   }
 
   function selectTextRegion(item) {
-    if (!item) return;
+    if (!item || item.removed) return;
 
+    setEditOptionItem(null);
     setSelectedText(item);
     setReplacement(item.text || "");
 
@@ -1065,14 +1285,32 @@ export default function App() {
     );
   }
 
-  function openInlineEditor(item) {
-    if (loading || !item) return;
+  function showInlineEditOption(event, item) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (loading || !item || item.removed) return;
+
+    setSelectedText(item);
+    setReplacement(item.text || "");
+    setEditOptionItem(item);
+    setMessage("Click Edit to replace this text.");
+  }
+
+  async function openInlineEditor(item) {
+    if (loading || !item || !currentFilename || inlineEditor) return;
+
+    setEditOptionItem(null);
 
     // Save the current editor state so Cancel can restore it.
     inlineEditSnapshotRef.current = {
       selectedText,
       replacement,
     };
+
+    const requestToken = inlineEditRequestRef.current + 1;
+    inlineEditRequestRef.current = requestToken;
+    const styleOverrides = { ...textStyleOverridesRef.current };
 
     setSelectedText(item);
     setReplacement(item.text || "");
@@ -1082,17 +1320,171 @@ export default function App() {
       text: item.text || "",
       targetX: Number(item.x),
       targetY: Number(item.y),
+      hasStartedReplacement: false,
+      styleOverrides,
+      status: "preparing",
+      requestToken,
     });
 
-    setMessage("Edit the text directly. Press Enter to apply.");
+    setLoading(true);
+    setMessage("Restoring the text background for live editing...");
+
+    try {
+      const response = await fetch(
+        `${API}/api/preservation/inline-edit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            replacement_text: item.text || "",
+            original_text: item.text || "",
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            target_x: item.x,
+            target_y: item.y,
+            original_color: item.original_color,
+            style_overrides: styleOverrides,
+            restoration_mode: restorationMode,
+            preview_only: true,
+          }),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Could not prepare the text preview."
+        );
+      }
+
+      if (inlineEditRequestRef.current !== requestToken) return;
+
+      if (result.preview_only !== true) {
+        throw new Error(
+          "The backend did not return a temporary text preview. Restart the backend and try again."
+        );
+      }
+
+      const backgroundUrl = result.output_url || result.edited_url;
+
+      if (!backgroundUrl) {
+        throw new Error("The backend did not return a cleaned preview.");
+      }
+
+      const responseAppliedStyle = result.applied_style || {};
+      const responseDetectedStyle =
+        result.detected_style || responseAppliedStyle;
+
+      if (
+        !responseDetectedStyle?.font_family ||
+        !Number(responseDetectedStyle.font_size)
+      ) {
+        throw new Error(
+          "The backend could not estimate the original text style."
+        );
+      }
+
+      const detectedStyle = {
+        ...DEFAULT_TEXT_STYLE,
+        ...responseDetectedStyle,
+        font_color:
+          responseDetectedStyle.font_color ||
+          item.original_color ||
+          DEFAULT_TEXT_STYLE.font_color,
+        outline_color:
+          responseDetectedStyle.outline_color ||
+          DEFAULT_TEXT_STYLE.outline_color,
+        shadow_color:
+          responseDetectedStyle.shadow_color ||
+          DEFAULT_TEXT_STYLE.shadow_color,
+      };
+      const explicitFontSize = Number(styleOverrides.font_size);
+      const appliedStyle = {
+        ...detectedStyle,
+        ...responseAppliedStyle,
+        ...styleOverrides,
+        font_family:
+          styleOverrides.font_family ||
+          responseAppliedStyle.font_family ||
+          responseDetectedStyle.font_family,
+        font_size:
+          explicitFontSize > 0
+            ? explicitFontSize
+            : Number(
+                responseAppliedStyle.font_size ||
+                  responseDetectedStyle.font_size
+              ),
+        font_color:
+          styleOverrides.font_color ||
+          responseAppliedStyle.font_color ||
+          responseDetectedStyle.font_color ||
+          item.original_color ||
+          DEFAULT_TEXT_STYLE.font_color,
+        outline_color:
+          styleOverrides.outline_color ||
+          responseAppliedStyle.outline_color ||
+          responseDetectedStyle.outline_color ||
+          DEFAULT_TEXT_STYLE.outline_color,
+        shadow_color:
+          styleOverrides.shadow_color ||
+          responseAppliedStyle.shadow_color ||
+          responseDetectedStyle.shadow_color ||
+          DEFAULT_TEXT_STYLE.shadow_color,
+      };
+
+      setInlineEditor((previous) =>
+        previous?.requestToken === requestToken
+          ? {
+              ...previous,
+              backgroundUrl: apiUrl(backgroundUrl),
+              detectedStyle,
+              style: appliedStyle,
+              status: "loading-preview",
+            }
+          : previous
+      );
+    } catch (error) {
+      if (inlineEditRequestRef.current === requestToken) {
+        cancelInlineEdit(
+          error.message || "Could not prepare the text preview."
+        );
+      }
+    }
   }
 
-  function cancelInlineEdit() {
-    if (!inlineEditor) return;
+  function handleInlinePreviewLoaded(requestToken) {
+    if (inlineEditRequestRef.current !== requestToken) return;
 
+    setInlineEditor((previous) =>
+      previous?.requestToken === requestToken
+        ? { ...previous, status: "ready" }
+        : previous
+    );
+    setLoading(false);
+    setMessage("Type directly on the image. Press Enter to apply or Escape to cancel.");
+  }
+
+  function handleInlinePreviewError(requestToken) {
+    if (inlineEditRequestRef.current !== requestToken) return;
+
+    cancelInlineEdit("Could not load the cleaned background preview.");
+  }
+
+  function cancelInlineEdit(
+    statusMessage = "Inline editing cancelled. The image was not changed."
+  ) {
+    if (!inlineEditor && !inlineEditSnapshotRef.current) return;
+
+    inlineEditRequestRef.current += 1;
     const snapshot = inlineEditSnapshotRef.current;
 
     setInlineEditor(null);
+    setEditOptionItem(null);
+    setLoading(false);
 
     if (snapshot) {
       setSelectedText(snapshot.selectedText);
@@ -1100,7 +1492,7 @@ export default function App() {
     }
 
     inlineEditSnapshotRef.current = null;
-    setMessage("Inline editing cancelled. The image was not changed.");
+    setMessage(statusMessage);
   }
 
   function handleTextDragStart(event, item, index) {
@@ -1224,6 +1616,10 @@ export default function App() {
       }
 
       await addEditedVersion(result, "Text Move");
+      updateDetectedRegion(item, {
+        x: targetX,
+        y: targetY,
+      });
       setMessage("Text moved horizontally successfully.");
     } catch (error) {
       setDetectedText((previous) =>
@@ -1245,6 +1641,11 @@ export default function App() {
 
   async function applyInlineEdit() {
     if (!inlineEditor || !currentFilename || loading) return;
+
+    if (!inlineEditor.hasStartedReplacement) {
+      setMessage("Type replacement text first. The original text is unchanged.");
+      return;
+    }
 
     const updatedText = inlineEditor.text.trim();
 
@@ -1272,8 +1673,10 @@ export default function App() {
             width: item.width,
             height: item.height,
             target_x: inlineEditor.targetX,
-            target_y: item.y,
-            font_color: item.original_color || "#222222",
+            target_y: inlineEditor.targetY,
+            original_text: item.text || "",
+            original_color: item.original_color,
+            style_overrides: inlineEditor.styleOverrides || {},
             restoration_mode: restorationMode,
           }),
         }
@@ -1288,6 +1691,11 @@ export default function App() {
       }
 
       await addEditedVersion(result, "Inline Text Edit");
+      updateDetectedRegion(item, {
+        text: updatedText,
+        x: inlineEditor.targetX,
+        y: inlineEditor.targetY,
+      });
       setMessage("Text updated successfully.");
     } catch (error) {
       setMessage(error.message || "Inline editing failed.");
@@ -1297,7 +1705,7 @@ export default function App() {
   }
 
   function handleInlineKeyDown(event) {
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter") {
       event.preventDefault();
       applyInlineEdit();
     }
@@ -1452,6 +1860,11 @@ export default function App() {
       );
 
       setMessage("Image downloaded successfully.");
+      resetTextDetection();
+      setDetectedText([]);
+      setSelectedText(null);
+      setReplacement("");
+      setEditOptionItem(null);
     } catch (error) {
       setMessage(error.message || "Image download failed.");
     } finally {
@@ -1463,6 +1876,9 @@ export default function App() {
   }
 
   function changeImage() {
+    inlineEditRequestRef.current += 1;
+    setLoading(false);
+
     if (preview?.startsWith("blob:")) {
       URL.revokeObjectURL(preview);
     }
@@ -1473,10 +1889,11 @@ export default function App() {
     setFilename("");
     setHistory([]);
     setHistoryIndex(0);
-    setDetectedText([]);
+    resetTextDetection();
     setSelectedText(null);
     setReplacement("");
     setInlineEditor(null);
+    setEditOptionItem(null);
     inlineEditSnapshotRef.current = null;
     setNewTextBox(null);
     setNewText("New Text");
@@ -1488,11 +1905,18 @@ export default function App() {
   }
 
   function renderDetectedBoxes() {
-    if (!imageDimensions.width || !imageDimensions.height) {
+    if (
+      !imageDimensions.width ||
+      !imageDimensions.height ||
+      !filename ||
+      ocrStatus !== "complete"
+    ) {
       return null;
     }
 
     return detectedText.map((item, index) => {
+      if (item.removed) return null;
+
       const displayX = item.displayX ?? item.x;
       const displayY = item.displayY ?? item.y;
 
@@ -1518,114 +1942,207 @@ export default function App() {
         );
 
       const isEditing = inlineEditor?.item === item;
+      const isEditOptionVisible =
+        tool === "text" &&
+        editOptionItem &&
+        isSameDetectedRegion(editOptionItem, item);
+      const editOptionBelow = top < 6;
+      const editOptionTop = editOptionBelow
+        ? top + height
+        : top;
 
       if (isEditing) {
+        const editorFontSize = inlineEditor.style
+          ? fitInlineTextFontSize(
+              inlineEditor.text,
+              inlineEditor.style,
+              item.width,
+              item.height,
+              imageDisplayScale
+            )
+          : 1;
+        const editorHeight = item.height * imageDisplayScale;
+
         return (
           <div
             key={index}
-            className="inline-image-editor"
+            className={`inline-image-editor ${inlineEditor.status}`}
             style={{
               position: "absolute",
-              left: `${left}%`,
-              top: `${top}%`,
-              width: `${Math.max(width, 8)}%`,
-              minHeight: `${Math.max(height, 3)}%`,
+              left: `${
+                (Number(inlineEditor.targetX) / imageDimensions.width) * 100
+              }%`,
+              top: `${
+                (Number(inlineEditor.targetY) / imageDimensions.height) * 100
+              }%`,
+              width: `${width}%`,
+              height: `${height}%`,
               zIndex: 20,
             }}
           >
-            <input
-              ref={inlineInputRef}
-              value={inlineEditor.text}
-              onChange={(event) =>
-                setInlineEditor((previous) => ({
-                  ...previous,
-                  text: event.target.value,
-                }))
-              }
-              onKeyDown={handleInlineKeyDown}
-              disabled={loading}
-              aria-label="Edit detected text"
-            />
-
-            <button
-              type="button"
-              onClick={applyInlineEdit}
-              disabled={loading || !inlineEditor.text.trim()}
-              title="Apply text"
-            >
-              ✓
-            </button>
-
-            <button
-              type="button"
-              onClick={cancelInlineEdit}
-              disabled={loading}
-              title="Cancel editing"
-            >
-              ×
-            </button>
+            {inlineEditor.status === "ready" && (
+              <textarea
+                ref={inlineInputRef}
+                rows={1}
+                value={inlineEditor.text}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  setInlineEditor((previous) =>
+                    previous
+                      ? {
+                          ...previous,
+                          text,
+                          hasStartedReplacement: true,
+                        }
+                      : previous
+                  );
+                  setReplacement(text);
+                }}
+                onKeyDown={handleInlineKeyDown}
+                aria-label="Edit detected text"
+                disabled={loading}
+                spellCheck={false}
+                style={{
+                  fontFamily: `"${inlineEditor.style.font_family}"`,
+                  fontSize: `${editorFontSize}px`,
+                  lineHeight: `${editorFontSize}px`,
+                  paddingTop: `${Math.max(
+                    0,
+                    (editorHeight - editorFontSize) / 2
+                  )}px`,
+                  boxSizing: "border-box",
+                  fontWeight:
+                    inlineEditor.style.font_weight === "extra-bold"
+                      ? 900
+                      : inlineEditor.style.font_weight,
+                  fontStyle: inlineEditor.style.font_style,
+                  color: inlineEditor.style.font_color,
+                  caretColor: inlineEditor.style.font_color,
+                  textAlign: inlineEditor.style.text_align,
+                  letterSpacing: `${
+                    inlineEditor.style.letter_spacing * imageDisplayScale
+                  }px`,
+                  textShadow:
+                    inlineEditor.style.text_effect === "shadow"
+                      ? `${
+                          2 * imageDisplayScale
+                        }px ${2 * imageDisplayScale}px ${
+                          inlineEditor.style.shadow_blur * imageDisplayScale
+                        }px ${inlineEditor.style.shadow_color}`
+                      : "none",
+                  WebkitTextStroke:
+                    inlineEditor.style.text_effect === "outline"
+                      ? `${
+                          inlineEditor.style.outline_width * imageDisplayScale
+                        }px ${inlineEditor.style.outline_color}`
+                      : "0",
+                  paintOrder: "stroke fill",
+                  transform: `scaleY(${
+                    inlineEditor.style.vertical_scale / 100
+                  })`,
+                  transformOrigin: "top left",
+                }}
+              />
+            )}
           </div>
         );
       }
 
       return (
-        <button
-          key={index}
-          type="button"
-          className={`text-region ${isSelected ? "selected" : ""}`}
-          title={`${item.text || "Detected text"} — double-click to edit, drag to move`}
-          onClick={() => selectTextRegion(item)}
-          onDoubleClick={() => openInlineEditor(item)}
-          onPointerDown={(event) =>
-            handleTextDragStart(event, item, index)
-          }
-          onPointerMove={handleTextDragMove}
-          onPointerUp={handleTextDragEnd}
-          onPointerCancel={handleTextDragEnd}
-          style={{
-            left: `${left}%`,
-            top: `${top}%`,
-            width: `${width}%`,
-            height: `${height}%`,
-            cursor: "move",
-            touchAction: "none",
-          }}
-        >
-          <span>{index + 1}</span>
-        </button>
+        <Fragment key={index}>
+          <button
+            type="button"
+            className={`text-region ${isSelected ? "selected" : ""}`}
+            title={`${item.text || "Detected text"} — double-click, then click Edit`}
+            onClick={() => selectTextRegion(item)}
+            onDoubleClick={(event) =>
+              showInlineEditOption(event, item)
+            }
+            onPointerDown={(event) =>
+              handleTextDragStart(event, item, index)
+            }
+            onPointerMove={handleTextDragMove}
+            onPointerUp={handleTextDragEnd}
+            onPointerCancel={handleTextDragEnd}
+            style={{
+              left: `${left}%`,
+              top: `${top}%`,
+              width: `${width}%`,
+              height: `${height}%`,
+              cursor: tool === "text" ? "move" : "default",
+              pointerEvents: tool === "text" ? "auto" : "none",
+              touchAction: "none",
+            }}
+          >
+            <span>{index + 1}</span>
+          </button>
+          {isEditOptionVisible && (
+            <button
+              type="button"
+              className="text-edit-option"
+              disabled={loading}
+              style={{
+                left: `${Math.max(0, Math.min(left, 86))}%`,
+                top: `${editOptionTop}%`,
+                transform: editOptionBelow
+                  ? "translateY(4px)"
+                  : "translateY(calc(-100% - 4px))",
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                openInlineEditor(item);
+              }}
+            >
+              Edit
+            </button>
+          )}
+        </Fragment>
       );
     });
   }
 
   function getPreviewStyle() {
+    const styleSource =
+      tool === "text" && inlineEditor?.style
+        ? inlineEditor.style
+        : textStyle;
     const style = {
-      fontFamily: `"${textStyle.font_family}", Arial, sans-serif`,
+      fontFamily: `"${styleSource.font_family}"`,
       fontSize: `${
-        textStyle.font_size > 0 ? textStyle.font_size : 30
+        styleSource.font_size > 0 ? styleSource.font_size : 30
       }px`,
-      color: textStyle.font_color,
+      color: styleSource.font_color,
       fontWeight:
-        textStyle.font_weight === "extra-bold"
+        styleSource.font_weight === "extra-bold"
           ? 900
-          : textStyle.font_weight,
-      fontStyle: textStyle.font_style,
-      textAlign: textStyle.text_align,
-      letterSpacing: `${textStyle.letter_spacing}px`,
-      transform: `scaleY(${textStyle.vertical_scale / 100})`,
+          : styleSource.font_weight,
+      fontStyle: styleSource.font_style,
+      textAlign: styleSource.text_align,
+      letterSpacing: `${styleSource.letter_spacing}px`,
+      transform: `scaleY(${styleSource.vertical_scale / 100})`,
       transformOrigin: "center center",
     };
 
-    if (textStyle.text_effect === "outline") {
+    if (styleSource.text_effect === "outline") {
       style.WebkitTextStroke =
-        `${textStyle.outline_width}px ${textStyle.outline_color}`;
+        `${styleSource.outline_width}px ${styleSource.outline_color}`;
       style.paintOrder = "stroke fill";
-    } else if (textStyle.text_effect === "shadow") {
+    } else if (styleSource.text_effect === "shadow") {
       style.textShadow =
-        `2px 2px ${textStyle.shadow_blur}px ${textStyle.shadow_color}`;
+        `2px 2px ${styleSource.shadow_blur}px ${styleSource.shadow_color}`;
     }
 
     return style;
   }
+
+  const activeTextStyle =
+    tool === "text" && inlineEditor?.style
+      ? inlineEditor.style
+      : textStyle;
+  const hasCurrentDetection =
+    Boolean(filename) &&
+    ocrStatus === "complete";
 
   return (
     <div className="app">
@@ -1796,9 +2313,20 @@ export default function App() {
                     <button
                       className="detect-button compact-button"
                       onClick={detectText}
-                      disabled={loading}
+                      disabled={
+                        !filename ||
+                        loading ||
+                        ocrStatus === "loading" ||
+                        ocrStatus === "complete"
+                      }
                     >
-                      {loading ? "Detecting..." : "Detect Text"}
+                      {ocrStatus === "loading"
+                        ? "Detecting text..."
+                        : ocrStatus === "error"
+                          ? "Retry Detection"
+                          : ocrStatus === "complete"
+                            ? "Text Detected"
+                            : "Detect Text"}
                     </button>
                   </div>
                 </div>
@@ -1885,7 +2413,7 @@ export default function App() {
                 {tool === "eraser" &&
                   "Draw over selected areas to remove them from the selection."}
                 {tool === "text" &&
-                  "Click a detected text box once to select it. Double-click to edit. Drag a box left or right to move its text horizontally. Press Enter to apply."}
+                  "Click Detect Text to find text. Double-click a detected region, then click Edit to replace it. Drag a box left or right to move its text."}
                 {tool === "addText" &&
                   "Click anywhere on the image to place new text. Drag the blue text box to reposition it, then customize and apply your text below."}
               </p>
@@ -1923,6 +2451,46 @@ export default function App() {
                       onLoad={prepareCanvases}
                       draggable="false"
                     />
+
+                    {inlineEditor?.backgroundUrl &&
+                      inlineEditor.status !== "ready" && (
+                        <img
+                          className="inline-clean-preloader"
+                          src={inlineEditor.backgroundUrl}
+                          alt=""
+                          crossOrigin="anonymous"
+                          onLoad={() =>
+                            handleInlinePreviewLoaded(
+                              inlineEditor.requestToken
+                            )
+                          }
+                          onError={() =>
+                            handleInlinePreviewError(
+                              inlineEditor.requestToken
+                            )
+                          }
+                        />
+                      )}
+
+                    {inlineEditor?.backgroundUrl &&
+                      inlineEditor.status === "ready" && (
+                        <img
+                          className="inline-clean-preview"
+                          src={inlineEditor.backgroundUrl}
+                          alt=""
+                          crossOrigin="anonymous"
+                          onLoad={() =>
+                            handleInlinePreviewLoaded(
+                              inlineEditor.requestToken
+                            )
+                          }
+                          onError={() =>
+                            handleInlinePreviewError(
+                              inlineEditor.requestToken
+                            )
+                          }
+                        />
+                      )}
 
                     <canvas
                       ref={overlayCanvasRef}
@@ -2029,7 +2597,7 @@ export default function App() {
                         </div>
                       )}
 
-                    {tool === "text" && renderDetectedBoxes()}
+                    {renderDetectedBoxes()}
                   </div>
                 </div>
               </div>
@@ -2347,6 +2915,12 @@ export default function App() {
 
               {tool === "text" && (
                 <div className="text-edit-panel">
+                  {inlineEditor && (
+                    <p className="inline-editing-indicator" role="status">
+                      Editing: {inlineEditor.item.text || "selected text"}
+                    </p>
+                  )}
+
                   <div className="panel-heading">
                     <div>
                       <h3>Text Replacement</h3>
@@ -2359,7 +2933,7 @@ export default function App() {
                     <span className="preservation-tag">OCR</span>
                   </div>
 
-                  {detectedText.length > 0 && (
+                  {hasCurrentDetection && detectedText.length > 0 && (
                     <div className="detected-list">
                       {detectedText.map((item, index) => (
                         <button
@@ -2367,6 +2941,12 @@ export default function App() {
                           className={`detected-item ${
                             selectedText === item ? "chosen" : ""
                           }`}
+                          disabled={Boolean(item.removed)}
+                          title={
+                            item.removed
+                              ? "This detected text was deleted from the image."
+                              : ""
+                          }
                           onClick={() => selectTextRegion(item)}
                         >
                           <span className="region-number">
@@ -2376,7 +2956,9 @@ export default function App() {
                             {item.text || "Detected text"}
                           </span>
                           <span className="region-confidence">
-                            {item.confidence != null
+                            {item.removed
+                              ? "Deleted"
+                              : item.confidence != null
                               ? `${Math.round(item.confidence)}%`
                               : ""}
                           </span>
@@ -2424,7 +3006,7 @@ export default function App() {
                           <label className="style-field">
                             <span>Font family</span>
                             <select
-                              value={textStyle.font_family}
+                              value={activeTextStyle.font_family}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "font_family",
@@ -2447,7 +3029,7 @@ export default function App() {
                               type="number"
                               min="0"
                               max="300"
-                              value={textStyle.font_size}
+                              value={activeTextStyle.font_size}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "font_size",
@@ -2472,7 +3054,7 @@ export default function App() {
                             <div className="color-input-wrap">
                               <input
                                 type="color"
-                                value={textStyle.font_color}
+                                value={activeTextStyle.font_color}
                                 onChange={(event) =>
                                   updateTextStyle(
                                     "font_color",
@@ -2482,7 +3064,7 @@ export default function App() {
                                 disabled={loading}
                               />
                               <code>
-                                {textStyle.font_color.toUpperCase()}
+                                {activeTextStyle.font_color.toUpperCase()}
                               </code>
                             </div>
                           </label>
@@ -2490,7 +3072,7 @@ export default function App() {
                           <label className="style-field">
                             <span>Font weight</span>
                             <select
-                              value={textStyle.font_weight}
+                              value={activeTextStyle.font_weight}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "font_weight",
@@ -2508,7 +3090,7 @@ export default function App() {
                           <label className="style-field">
                             <span>Font style</span>
                             <select
-                              value={textStyle.font_style}
+                              value={activeTextStyle.font_style}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "font_style",
@@ -2526,7 +3108,7 @@ export default function App() {
                           <label className="style-field">
                             <span>Text alignment</span>
                             <select
-                              value={textStyle.text_align}
+                              value={activeTextStyle.text_align}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "text_align",
@@ -2543,14 +3125,14 @@ export default function App() {
 
                           <label className="style-field">
                             <span>
-                              Letter spacing: {textStyle.letter_spacing}px
+                              Letter spacing: {activeTextStyle.letter_spacing}px
                             </span>
                             <input
                               type="range"
                               min="-5"
                               max="30"
                               step="1"
-                              value={textStyle.letter_spacing}
+                              value={activeTextStyle.letter_spacing}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "letter_spacing",
@@ -2563,14 +3145,14 @@ export default function App() {
 
                           <label className="style-field">
                             <span>
-                              Letter height: {textStyle.vertical_scale}%
+                              Letter height: {activeTextStyle.vertical_scale}%
                             </span>
                             <input
                               type="range"
                               min="50"
                               max="200"
                               step="5"
-                              value={textStyle.vertical_scale}
+                              value={activeTextStyle.vertical_scale}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "vertical_scale",
@@ -2588,7 +3170,7 @@ export default function App() {
                           <label className="style-field">
                             <span>Text effect</span>
                             <select
-                              value={textStyle.text_effect}
+                              value={activeTextStyle.text_effect}
                               onChange={(event) =>
                                 updateTextStyle(
                                   "text_effect",
@@ -2603,14 +3185,14 @@ export default function App() {
                             </select>
                           </label>
 
-                          {textStyle.text_effect === "outline" && (
+                          {activeTextStyle.text_effect === "outline" && (
                             <>
                               <label className="style-field color-field">
                                 <span>Outline colour</span>
                                 <div className="color-input-wrap">
                                   <input
                                     type="color"
-                                    value={textStyle.outline_color}
+                                    value={activeTextStyle.outline_color}
                                     onChange={(event) =>
                                       updateTextStyle(
                                         "outline_color",
@@ -2620,20 +3202,20 @@ export default function App() {
                                     disabled={loading}
                                   />
                                   <code>
-                                    {textStyle.outline_color.toUpperCase()}
+                                    {activeTextStyle.outline_color.toUpperCase()}
                                   </code>
                                 </div>
                               </label>
 
                               <label className="style-field">
                                 <span>
-                                  Outline width: {textStyle.outline_width}px
+                                  Outline width: {activeTextStyle.outline_width}px
                                 </span>
                                 <input
                                   type="range"
                                   min="1"
                                   max="8"
-                                  value={textStyle.outline_width}
+                                  value={activeTextStyle.outline_width}
                                   onChange={(event) =>
                                     updateTextStyle(
                                       "outline_width",
@@ -2646,14 +3228,14 @@ export default function App() {
                             </>
                           )}
 
-                          {textStyle.text_effect === "shadow" && (
+                          {activeTextStyle.text_effect === "shadow" && (
                             <>
                               <label className="style-field color-field">
                                 <span>Shadow colour</span>
                                 <div className="color-input-wrap">
                                   <input
                                     type="color"
-                                    value={textStyle.shadow_color}
+                                    value={activeTextStyle.shadow_color}
                                     onChange={(event) =>
                                       updateTextStyle(
                                         "shadow_color",
@@ -2663,20 +3245,20 @@ export default function App() {
                                     disabled={loading}
                                   />
                                   <code>
-                                    {textStyle.shadow_color.toUpperCase()}
+                                    {activeTextStyle.shadow_color.toUpperCase()}
                                   </code>
                                 </div>
                               </label>
 
                               <label className="style-field">
                                 <span>
-                                  Shadow blur: {textStyle.shadow_blur}px
+                                  Shadow blur: {activeTextStyle.shadow_blur}px
                                 </span>
                                 <input
                                   type="range"
                                   min="0"
                                   max="15"
-                                  value={textStyle.shadow_blur}
+                                  value={activeTextStyle.shadow_blur}
                                   onChange={(event) =>
                                     updateTextStyle(
                                       "shadow_blur",
@@ -2728,12 +3310,27 @@ export default function App() {
                     </>
                   )}
 
-                  {!detectedText.length && (
-                    <p className="image-hint">
-                      No text regions yet. Click Detect Text to scan the
-                      current image.
+                  {ocrStatus === "loading" && (
+                    <p className="ocr-status" role="status">
+                      Detecting text...
                     </p>
                   )}
+
+                  {ocrStatus === "error" && (
+                    <p className="ocr-status error" role="alert">
+                      Text detection failed. Use Retry Detection to try again.
+                    </p>
+                  )}
+
+                  {(!hasCurrentDetection || !detectedText.length) &&
+                    ocrStatus !== "loading" &&
+                    ocrStatus !== "error" && (
+                      <p className="image-hint">
+                        {hasCurrentDetection
+                          ? "No text regions were found in this image."
+                          : "Click Detect Text to scan this image."}
+                      </p>
+                    )}
                 </div>
               )}
 
