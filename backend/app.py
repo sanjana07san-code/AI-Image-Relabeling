@@ -2244,11 +2244,20 @@ def add_new_text():
 
 def build_character_text_mask(image, x, y, width, height, padding=1):
     text_crop = image.crop((x, y, x + width, y + height))
-    character_boxes = pytesseract.image_to_boxes(
-        text_crop,
-        lang="eng",
-        config="--oem 3 --psm 6"
-    )
+    character_ocr_error = None
+
+    try:
+        character_boxes = pytesseract.image_to_boxes(
+            text_crop,
+            lang="eng",
+            config="--oem 3 --psm 6"
+        )
+    except (
+        pytesseract.TesseractNotFoundError,
+        pytesseract.TesseractError
+    ) as error:
+        character_boxes = ""
+        character_ocr_error = error
 
     mask = Image.new("L", image.size, 0)
     mask_draw = ImageDraw.Draw(mask)
@@ -2284,12 +2293,47 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
         )
         character_count += 1
 
-    if character_count and padding > 0:
-        mask = mask.filter(
-            ImageFilter.MaxFilter(padding * 2 + 1)
+    if character_count:
+        if padding > 0:
+            mask = mask.filter(
+                ImageFilter.MaxFilter(padding * 2 + 1)
+            )
+    else:
+        mask_draw.rectangle(
+            (x, y, x + width - 1, y + height - 1),
+            fill=255
         )
 
+        if character_ocr_error:
+            app.logger.warning(
+                "Character OCR failed; using selected text region: %s",
+                character_ocr_error
+            )
+        else:
+            app.logger.warning(
+                "Character OCR found no boxes; using selected text region"
+            )
+
     return mask, character_count
+
+
+def build_fallback_movement_mask(image, x, y, width, height):
+    text_crop = image.crop((x, y, x + width, y + height))
+    gray = np.array(text_crop.convert("L"), dtype=np.uint8)
+    background = float(np.median(gray))
+    difference = np.abs(gray.astype(np.float32) - background)
+    threshold = max(18, float(np.percentile(difference, 65)))
+    foreground = difference >= threshold
+
+    if np.any(foreground):
+        mask_crop = Image.fromarray(foreground.astype(np.uint8) * 255)
+        mask_crop = mask_crop.filter(ImageFilter.MaxFilter(3))
+    else:
+        mask_crop = Image.new("L", text_crop.size, 0)
+
+    mask = Image.new("L", image.size, 0)
+    mask.paste(mask_crop, (x, y))
+    return mask
 
 
 @app.route("/api/preservation/inline-edit", methods=["POST"])
@@ -2297,15 +2341,31 @@ def inline_edit_text():
     data = request.get_json(silent=True) or {}
     restoration_mode = parse_restoration_mode(data)
     preview_only = data.get("preview_only") is True
+    move_only = data.get("move_only", False)
+    auto_match_font = data.get("auto_match_font", False)
     style_overrides = data.get("style_overrides", {})
 
     if restoration_mode is None:
         return jsonify({"error": "Invalid restoration mode"}), 400
 
+    if not isinstance(auto_match_font, bool):
+        return jsonify({"error": "Invalid automatic font matching option"}), 400
+
+    if not isinstance(move_only, bool):
+        return jsonify({"error": "Invalid text movement option"}), 400
+
+    if move_only and preview_only:
+        return jsonify({"error": "Text movement cannot be preview-only"}), 400
+
+    if move_only:
+        auto_match_font = False
+
     if not isinstance(style_overrides, dict):
         return jsonify({"error": "Invalid text style overrides"}), 400
 
     style_overrides = dict(style_overrides)
+    if move_only:
+        style_overrides = {}
 
     for key in (
         "font_family",
@@ -2372,14 +2432,24 @@ def inline_edit_text():
         target_width = min(width, image_width - target_x)
         target_height = min(height, image_height - target_y)
 
-        fallback_color = parse_hex_color(
-            data.get("original_color"),
-            estimate_text_color(original, x, y, width, height)
-        )
-        font_color_value = style_overrides.get(
-            "font_color",
-            data.get("font_color")
-        )
+        if move_only:
+            fallback_color = parse_hex_color(
+                data.get("original_color"),
+                parse_hex_color(data.get("font_color"), (34, 34, 34))
+            )
+            font_color_value = data.get(
+                "original_color",
+                data.get("font_color")
+            )
+        else:
+            fallback_color = parse_hex_color(
+                data.get("original_color"),
+                estimate_text_color(original, x, y, width, height)
+            )
+            font_color_value = style_overrides.get(
+                "font_color",
+                data.get("font_color")
+            )
 
         for color_key in ("font_color", "outline_color", "shadow_color"):
             color_value = style_overrides.get(color_key)
@@ -2391,19 +2461,36 @@ def inline_edit_text():
 
         text_color = parse_hex_color(font_color_value, fallback_color)
 
-        (
-            font_family,
-            font_weight,
-            font_style,
-            font_size
-        ) = estimate_matching_font(
-            original,
-            x,
-            y,
-            width,
-            height,
-            text_hint=data.get("original_text")
-        )
+        font_family = "Arial"
+        font_weight = "normal"
+        font_style = "normal"
+        font_size = max(1, min(300, height))
+        font_match_warning = None
+
+        if auto_match_font:
+            try:
+                (
+                    font_family,
+                    font_weight,
+                    font_style,
+                    font_size
+                ) = estimate_matching_font(
+                    original,
+                    x,
+                    y,
+                    width,
+                    height,
+                    text_hint=data.get("original_text")
+                )
+            except ValueError as error:
+                app.logger.info(
+                    "Automatic font matching unavailable: %s",
+                    error
+                )
+                font_match_warning = (
+                    "Automatic font matching was unavailable; "
+                    "your selected font settings are being used."
+                )
 
         detected_style = {
             "font_family": font_family,
@@ -2487,36 +2574,30 @@ def inline_edit_text():
         if style_overrides:
             applied_style["detection_method"] = "user-selected"
 
-        try:
-            mask, character_count = build_character_text_mask(
-                original,
-                x,
-                y,
-                width,
-                height,
-                padding=1
-            )
-        except (
-            pytesseract.TesseractNotFoundError,
-            pytesseract.TesseractError
-        ) as error:
-            app.logger.warning(
-                "Could not create a precise inline text mask: %s",
-                error
-            )
-            return jsonify({
-                "error": "Could not safely identify the selected text pixels."
-            }), 503
+        mask, character_count = build_character_text_mask(
+            original,
+            x,
+            y,
+            width,
+            height,
+            padding=1
+        )
 
-        if not character_count or mask.getbbox() is None:
+        if mask.getbbox() is None:
             return jsonify({
                 "error": "Could not identify text characters in the selected region."
             }), 422
 
-        print(
-            f"Removing {character_count} selected text characters with "
-            f"{restoration_mode} restoration..."
-        )
+        if character_count:
+            print(
+                f"Removing {character_count} selected text characters with "
+                f"{restoration_mode} restoration..."
+            )
+        else:
+            print(
+                f"Removing text from the selected region with "
+                f"{restoration_mode} restoration..."
+            )
         cleaned_image = inpaint_background(
             original,
             mask,
@@ -2524,13 +2605,40 @@ def inline_edit_text():
             restoration_mode=restoration_mode
         )
 
-        if preview_only:
+        if move_only:
+            movement_mask = mask
+            if not character_count:
+                movement_mask = build_fallback_movement_mask(
+                    original,
+                    x,
+                    y,
+                    width,
+                    height
+                )
+                if movement_mask.getbbox() is None:
+                    return jsonify({
+                        "error": "Could not identify text pixels to move."
+                    }), 422
+
+            source_region = original.crop(
+                (x, y, x + target_width, y + target_height)
+            )
+            source_mask = movement_mask.crop(
+                (x, y, x + target_width, y + target_height)
+            )
+            cleaned_image.paste(
+                source_region,
+                (target_x, target_y),
+                source_mask
+            )
+
+        elif preview_only:
             output_filename = f"edited_{uuid.uuid4().hex}.png"
             output_path = os.path.join(OUTPUT_FOLDER, output_filename)
             cleaned_image.save(output_path, format="PNG")
             output_url = f"/api/outputs/{output_filename}"
 
-            return jsonify({
+            response_data = {
                 "status": "success",
                 "message": "Cleaned text preview ready",
                 "source_filename": filename,
@@ -2541,39 +2649,44 @@ def inline_edit_text():
                 "preview_only": True,
                 "detected_style": detected_style,
                 "applied_style": applied_style
-            })
+            }
+            if font_match_warning:
+                response_data["font_match_warning"] = font_match_warning
 
-        font = get_replacement_font(
-            font_family,
-            font_weight,
-            font_style,
-            applied_style["font_size"],
-            strict=True
-        )
+            return jsonify(response_data)
 
-        cleaned_image = draw_styled_text(
-            image=cleaned_image,
-            text=replacement_text,
-            box=(target_x, target_y, target_width, target_height),
-            font=font,
-            text_color=text_color,
-            text_align=applied_style["text_align"],
-            letter_spacing=applied_style["letter_spacing"],
-            text_effect=applied_style["text_effect"],
-            outline_color=parse_hex_color(
-                applied_style["outline_color"],
-                (255, 255, 255)
-            ),
-            outline_width=applied_style["outline_width"],
-            shadow_color=parse_hex_color(
-                applied_style["shadow_color"],
-                (0, 0, 0)
-            ),
-            shadow_blur=applied_style["shadow_blur"],
-            font_weight=font_weight,
-            vertical_scale=applied_style["vertical_scale"],
-            glyph_bounds=True
-        )
+        else:
+            font = get_replacement_font(
+                font_family,
+                font_weight,
+                font_style,
+                applied_style["font_size"],
+                strict=True
+            )
+
+            cleaned_image = draw_styled_text(
+                image=cleaned_image,
+                text=replacement_text,
+                box=(target_x, target_y, target_width, target_height),
+                font=font,
+                text_color=text_color,
+                text_align=applied_style["text_align"],
+                letter_spacing=applied_style["letter_spacing"],
+                text_effect=applied_style["text_effect"],
+                outline_color=parse_hex_color(
+                    applied_style["outline_color"],
+                    (255, 255, 255)
+                ),
+                outline_width=applied_style["outline_width"],
+                shadow_color=parse_hex_color(
+                    applied_style["shadow_color"],
+                    (0, 0, 0)
+                ),
+                shadow_blur=applied_style["shadow_blur"],
+                font_weight=font_weight,
+                vertical_scale=applied_style["vertical_scale"],
+                glyph_bounds=True
+            )
 
         output_filename = f"edited_{uuid.uuid4().hex}.png"
         output_path = os.path.join(OUTPUT_FOLDER, output_filename)
@@ -2582,16 +2695,26 @@ def inline_edit_text():
 
         output_url = f"/api/outputs/{output_filename}"
 
-        return jsonify({
+        response_data = {
             "status": "success",
-            "message": "Inline text edit completed",
+            "message": (
+                "Text moved successfully"
+                if move_only
+                else "Inline text edit completed"
+            ),
             "source_filename": filename,
             "edited_filename": output_filename,
             "edited_url": output_url,
             "output_filename": output_filename,
-            "output_url": output_url,
-            "applied_style": applied_style
-        })
+            "output_url": output_url
+        }
+        if not move_only:
+            response_data["applied_style"] = applied_style
+
+        if font_match_warning:
+            response_data["font_match_warning"] = font_match_warning
+
+        return jsonify(response_data)
 
     except LineartModelUnavailable as error:
         app.logger.warning("Illustration restoration unavailable: %s", error)

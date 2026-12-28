@@ -92,6 +92,7 @@ export default function App() {
   const [selectedText, setSelectedText] = useState(null);
   const [replacement, setReplacement] = useState("");
   const [textStyle, setTextStyle] = useState(DEFAULT_TEXT_STYLE);
+  const [autoMatchFont, setAutoMatchFont] = useState(false);
   const [imageDimensions, setImageDimensions] = useState({
     width: 0,
     height: 0,
@@ -1321,6 +1322,7 @@ export default function App() {
       targetX: Number(item.x),
       targetY: Number(item.y),
       hasStartedReplacement: false,
+      autoMatchFont,
       styleOverrides,
       status: "preparing",
       requestToken,
@@ -1346,6 +1348,7 @@ export default function App() {
             target_x: item.x,
             target_y: item.y,
             original_color: item.original_color,
+            auto_match_font: autoMatchFont,
             style_overrides: styleOverrides,
             restoration_mode: restorationMode,
             preview_only: true,
@@ -1443,6 +1446,7 @@ export default function App() {
               backgroundUrl: apiUrl(backgroundUrl),
               detectedStyle,
               style: appliedStyle,
+              fontMatchWarning: result.font_match_warning || "",
               status: "loading-preview",
             }
           : previous
@@ -1465,7 +1469,12 @@ export default function App() {
         : previous
     );
     setLoading(false);
-    setMessage("Type directly on the image. Press Enter to apply or Escape to cancel.");
+    setMessage(
+      inlineEditor?.requestToken === requestToken &&
+        inlineEditor.fontMatchWarning
+        ? inlineEditor.fontMatchWarning
+        : "Type directly on the image. Press Enter to apply or Escape to cancel."
+    );
   }
 
   function handleInlinePreviewError(requestToken) {
@@ -1608,7 +1617,10 @@ export default function App() {
             height: item.height,
             target_x: targetX,
             target_y: targetY,
-            font_color: item.original_color || "#222222",
+            original_text: item.text || "",
+            original_color: item.original_color,
+            auto_match_font: false,
+            move_only: true,
             restoration_mode: restorationMode,
           }),
         }
@@ -1623,10 +1635,20 @@ export default function App() {
       }
 
       await addEditedVersion(result, "Text Move");
-      updateDetectedRegion(item, {
-        x: targetX,
-        y: targetY,
-      });
+      setDetectedText((previous) =>
+        previous.map((region, regionIndex) => {
+          if (regionIndex !== index) return region;
+
+          const updated = {
+            ...region,
+            x: targetX,
+            y: targetY,
+          };
+          delete updated.displayX;
+          delete updated.displayY;
+          return updated;
+        })
+      );
       setMessage("Text moved successfully.");
     } catch (error) {
       setDetectedText((previous) =>
@@ -1683,6 +1705,7 @@ export default function App() {
             target_y: inlineEditor.targetY,
             original_text: item.text || "",
             original_color: item.original_color,
+            auto_match_font: inlineEditor.autoMatchFont,
             style_overrides: inlineEditor.styleOverrides || {},
             restoration_mode: restorationMode,
           }),
@@ -1703,7 +1726,11 @@ export default function App() {
         x: inlineEditor.targetX,
         y: inlineEditor.targetY,
       });
-      setMessage("Text updated successfully.");
+      setMessage(
+        result.font_match_warning
+          ? `Text updated successfully. ${result.font_match_warning}`
+          : "Text updated successfully."
+      );
     } catch (error) {
       setMessage(error.message || "Inline editing failed.");
     } finally {
@@ -3008,6 +3035,24 @@ export default function App() {
                             Reset Style
                           </button>
                         </div>
+
+                        <label className="font-match-toggle">
+                          <input
+                            type="checkbox"
+                            checked={autoMatchFont}
+                            onChange={(event) =>
+                              setAutoMatchFont(event.target.checked)
+                            }
+                            disabled={loading || Boolean(inlineEditor)}
+                          />
+                          <span>
+                            Try to match the original font automatically
+                            <small>
+                              If matching is unavailable, your selected font
+                              settings will be used.
+                            </small>
+                          </span>
+                        </label>
 
                         <div className="style-controls-grid">
                           <label className="style-field">
