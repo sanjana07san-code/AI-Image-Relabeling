@@ -18,12 +18,17 @@ from PIL import (
     ImageEnhance,
 )
 
-from flask import Flask, request, jsonify, send_from_directory
+from flask import Flask, request, jsonify, send_file, send_from_directory
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 
 from config import UPLOAD_FOLDER, OUTPUT_FOLDER, MAX_CONTENT_LENGTH
-from utils.image_processor import allowed_file, get_image_info
+from utils.image_processor import (
+    ImagePixelLimitError,
+    allowed_file,
+    get_image_info,
+    open_image,
+)
 from utils.illustration_inpainter import (
     LineartModelUnavailable,
     inpaint_illustration,
@@ -265,7 +270,7 @@ def inpaint_background(
         cropped_image,
         cropped_mask
     )
-
+    print(f"RESTORATION CHECK: smooth_fill={smooth_fill is not None}, border_error={border_error:.3f}")
     if smooth_fill is not None and border_error <= 1.5:
         inpainted_crop = smooth_fill
     elif restoration_mode == "illustration":
@@ -381,6 +386,14 @@ def get_safe_source_path(filename):
             return edited_path
 
     return None
+
+
+def get_safe_output_path(filename):
+    if not filename or os.path.basename(filename) != filename:
+        return None
+
+    path = os.path.join(OUTPUT_FOLDER, filename)
+    return path if os.path.isfile(path) else None
 
 
 def get_requested_source(data):
@@ -601,15 +614,15 @@ def run_ocr_passes(image):
 
     with easyocr_lock:
         results = reader.readtext(
-            image_array,
-            detail=1,
-            paragraph=False,
-            batch_size=1,
-            text_threshold=0.5,
-            low_text=0.3,
-            link_threshold=0.3,
-            canvas_size=1024,
-            mag_ratio=1.0
+          image_array,
+          detail=1,
+          paragraph=False,
+          batch_size=1,
+         text_threshold=0.45,
+          low_text=0.25,
+         link_threshold=0.25,
+          canvas_size=1600,
+         mag_ratio=1.5
         )
 
     detections = []
@@ -1132,6 +1145,7 @@ def measure_glyph_text_block(
     )
 
 
+
 def draw_styled_text(
     image,
     text,
@@ -1148,12 +1162,12 @@ def draw_styled_text(
     font_weight,
     vertical_scale=100,
     fit_to_box=True,
-    glyph_bounds=False
+    glyph_bounds=False,
+    in_place=False
 ):
     x, y, box_width, box_height = box
 
     vertical_scale = max(50, min(200, int(vertical_scale)))
-
     lines = (text.splitlines() or [text])[:30]
 
     measure_image = Image.new("RGB", (1, 1))
@@ -1161,13 +1175,11 @@ def draw_styled_text(
 
     selected_font = None
     selected_measurements = None
-
     starting_size = max(1, int(getattr(font, "size", 20)))
 
     candidate_sizes = (
         range(starting_size, 0, -1)
-        if fit_to_box
-        else (starting_size,)
+        if fit_to_box else (starting_size,)
     )
 
     for size in candidate_sizes:
@@ -1176,17 +1188,11 @@ def draw_styled_text(
                 candidate_font = font.font_variant(size=size)
             else:
                 candidate_font = get_replacement_font(
-                    "Arial",
-                    font_weight,
-                    "normal",
-                    size
+                    "Arial", font_weight, "normal", size
                 )
         except Exception:
             candidate_font = get_replacement_font(
-                "Arial",
-                font_weight,
-                "normal",
-                size
+                "Arial", font_weight, "normal", size
             )
 
         line_spacing = max(1, int(size * 0.12))
@@ -1199,21 +1205,15 @@ def draw_styled_text(
                 line_bounds,
                 line_heights
             ) = measure_glyph_text_block(
-                measure_draw,
-                lines,
-                candidate_font,
-                letter_spacing,
-                line_spacing
+                measure_draw, lines, candidate_font,
+                letter_spacing, line_spacing
             )
             line_height = None
         else:
             block_width, block_height, line_widths, line_height = (
                 measure_text_block(
-                    measure_draw,
-                    lines,
-                    candidate_font,
-                    letter_spacing,
-                    line_spacing
+                    measure_draw, lines, candidate_font,
+                    letter_spacing, line_spacing
                 )
             )
             line_bounds = None
@@ -1237,13 +1237,8 @@ def draw_styled_text(
         ):
             selected_font = candidate_font
             selected_measurements = (
-                block_width,
-                block_height,
-                line_widths,
-                line_height,
-                line_spacing,
-                line_bounds,
-                line_heights
+                block_width, block_height, line_widths,
+                line_height, line_spacing, line_bounds, line_heights
             )
             break
 
@@ -1262,13 +1257,8 @@ def draw_styled_text(
     font = selected_font
 
     (
-        block_width,
-        block_height,
-        line_widths,
-        line_height,
-        line_spacing,
-        line_bounds,
-        line_heights
+        block_width, block_height, line_widths,
+        line_height, line_spacing, line_bounds, line_heights
     ) = selected_measurements
 
     start_y = y + (box_height - block_height) / 2
@@ -1303,6 +1293,25 @@ def draw_styled_text(
 
         line_origins.append((line_x, line_y))
 
+    margin = max(
+        8,
+        int(outline_width) + 4,
+        int(shadow_blur) * 3 + 6
+    )
+
+    crop_left = max(0, int(x) - margin)
+    crop_top = max(0, int(y) - margin)
+    crop_right = min(image.width, int(x + box_width) + margin)
+    crop_bottom = min(image.height, int(y + box_height) + margin)
+
+    if crop_right <= crop_left or crop_bottom <= crop_top:
+        raise ValueError("Invalid text drawing region.")
+
+    crop_box = (crop_left, crop_top, crop_right, crop_bottom)
+
+    base_crop = image.crop(crop_box).convert("RGBA")
+    local_width, local_height = base_crop.size
+
     stroke_width = 1 if font_weight == "extra-bold" else 0
     stroke_fill = text_color
 
@@ -1312,19 +1321,18 @@ def draw_styled_text(
 
     if text_effect == "shadow":
         shadow_layer = Image.new(
-            "RGBA",
-            image.size,
-            (0, 0, 0, 0)
+            "RGBA", (local_width, local_height), (0, 0, 0, 0)
         )
         shadow_draw = ImageDraw.Draw(shadow_layer)
 
         for index, line in enumerate(lines):
             line_x, line_y = line_origins[index]
+
             draw_tracked_line(
                 shadow_draw,
                 line,
-                line_x + 2,
-                line_y + 2,
+                line_x - crop_left + 2,
+                line_y - crop_top + 2,
                 font,
                 shadow_color,
                 letter_spacing
@@ -1335,26 +1343,25 @@ def draw_styled_text(
                 ImageFilter.GaussianBlur(shadow_blur)
             )
 
-        image = Image.alpha_composite(
-            image.convert("RGBA"),
-            shadow_layer
-        ).convert("RGB")
+        base_crop = Image.alpha_composite(
+            base_crop, shadow_layer
+        )
+
+        del shadow_layer
 
     text_layer = Image.new(
-        "RGBA",
-        image.size,
-        (0, 0, 0, 0)
+        "RGBA", (local_width, local_height), (0, 0, 0, 0)
     )
-
     text_draw = ImageDraw.Draw(text_layer)
 
     for index, line in enumerate(lines):
         line_x, line_y = line_origins[index]
+
         draw_tracked_line(
             text_draw,
             line,
-            line_x,
-            line_y,
+            line_x - crop_left,
+            line_y - crop_top,
             font,
             text_color,
             letter_spacing,
@@ -1381,37 +1388,84 @@ def draw_styled_text(
 
             text_layer = Image.new(
                 "RGBA",
-                image.size,
+                (local_width, local_height),
                 (0, 0, 0, 0)
             )
 
             paste_x = bbox[0]
-            paste_y = y + (box_height - new_height) // 2
+            paste_y = (
+                int(y) - crop_top
+                + (box_height - new_height) // 2
+            )
 
             destination_x1 = max(0, paste_x)
             destination_y1 = max(0, paste_y)
-            destination_x2 = min(image.width, paste_x + text_crop.width)
-            destination_y2 = min(image.height, paste_y + text_crop.height)
+            destination_x2 = min(
+                local_width, paste_x + text_crop.width
+            )
+            destination_y2 = min(
+                local_height, paste_y + text_crop.height
+            )
 
-            if destination_x2 > destination_x1 and destination_y2 > destination_y1:
-                source_x1 = destination_x1 - paste_x
-                source_y1 = destination_y1 - paste_y
-                source_x2 = source_x1 + (destination_x2 - destination_x1)
-                source_y2 = source_y1 + (destination_y2 - destination_y1)
-
-                clipped_crop = text_crop.crop(
-                    (source_x1, source_y1, source_x2, source_y2)
-                )
+            if (
+                destination_x2 > destination_x1
+                and destination_y2 > destination_y1
+            ):
+                clipped_crop = text_crop.crop((
+                    destination_x1 - paste_x,
+                    destination_y1 - paste_y,
+                    destination_x2 - paste_x,
+                    destination_y2 - paste_y
+                ))
 
                 text_layer.alpha_composite(
                     clipped_crop,
                     (destination_x1, destination_y1)
                 )
 
-    return Image.alpha_composite(
-        image.convert("RGBA"),
-        text_layer
+    final_crop = Image.alpha_composite(
+        base_crop, text_layer
     ).convert("RGB")
+
+    result = image if in_place else image.copy()
+    result.paste(final_crop, (crop_left, crop_top))
+
+    return result
+
+def render_inline_text(image, text, box, style, preserve_font_size=False):
+    font = get_replacement_font(
+        style["font_family"],
+        style["font_weight"],
+        style["font_style"],
+        style["font_size"],
+        strict=True
+    )
+
+    return draw_styled_text(
+        image=image,
+        text=text,
+        box=box,
+        font=font,
+        text_color=parse_hex_color(style["font_color"], (34, 34, 34)),
+        text_align=style["text_align"],
+        letter_spacing=style["letter_spacing"],
+        text_effect=style["text_effect"],
+        outline_color=parse_hex_color(
+            style["outline_color"],
+            (255, 255, 255)
+        ),
+        outline_width=style["outline_width"],
+        shadow_color=parse_hex_color(
+            style["shadow_color"],
+            (0, 0, 0)
+        ),
+        shadow_blur=style["shadow_blur"],
+        font_weight=style["font_weight"],
+        vertical_scale=style["vertical_scale"],
+        fit_to_box=not preserve_font_size,
+        glyph_bounds=True,
+        in_place=True
+    )
 
 
 # ==================================================
@@ -1708,7 +1762,7 @@ def upload_image():
         try:
             file.save(temporary_path)
 
-            with Image.open(temporary_path) as source:
+            with open_image(temporary_path) as source:
                 source.seek(0)
                 converted_image = source.convert("RGB")
                 converted_image.save(output_path, format="PNG")
@@ -1724,6 +1778,12 @@ def upload_image():
                 "image_url": f"/api/uploads/{output_filename}",
                 "image_info": image_info
             }), 201
+
+        except ImagePixelLimitError as error:
+            if os.path.exists(output_path):
+                os.remove(output_path)
+
+            return jsonify({"error": str(error)}), 400
 
         except Exception as error:
             if os.path.exists(output_path):
@@ -1748,7 +1808,18 @@ def upload_image():
         file.save(file_path)
         image_info = get_image_info(file_path)
 
+    except ImagePixelLimitError as error:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
+        return jsonify({"error": str(error)}), 400
+
     except Exception:
+        app.logger.exception(
+            "Image upload failed while saving or validating %s",
+            unique_filename
+        )
+
         if os.path.exists(file_path):
             os.remove(file_path)
 
@@ -2242,6 +2313,7 @@ def add_new_text():
 # INLINE TEXT EDITING AND HORIZONTAL MOVING
 # ==================================================
 
+
 def build_character_text_mask(image, x, y, width, height, padding=1):
     text_crop = image.crop((x, y, x + width, y + height))
     character_ocr_error = None
@@ -2259,7 +2331,7 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
         character_boxes = ""
         character_ocr_error = error
 
-    mask = Image.new("L", image.size, 0)
+    mask = Image.new("L", text_crop.size, 0)
     mask_draw = ImageDraw.Draw(mask)
     character_count = 0
 
@@ -2274,10 +2346,10 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
         except ValueError:
             continue
 
-        char_left = max(0, x + left)
-        char_right = min(image.width, x + right)
-        char_top = max(0, y + height - top)
-        char_bottom = min(image.height, y + height - bottom)
+        char_left = max(0, left)
+        char_right = min(width, right)
+        char_top = max(0, height - top)
+        char_bottom = min(height, height - bottom)
 
         if char_right <= char_left or char_bottom <= char_top:
             continue
@@ -2299,19 +2371,24 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
                 ImageFilter.MaxFilter(padding * 2 + 1)
             )
     else:
-        mask_draw.rectangle(
-            (x, y, x + width - 1, y + height - 1),
-            fill=255
+        mask = build_fallback_movement_mask(
+            image, x, y, width, height
         )
+
+        if mask.getbbox() is None:
+            ImageDraw.Draw(mask).rectangle(
+                (0, 0, width - 1, height - 1),
+                fill=255
+            )
 
         if character_ocr_error:
             app.logger.warning(
-                "Character OCR failed; using selected text region: %s",
+                "Character OCR failed; using contrast mask fallback: %s",
                 character_ocr_error
             )
         else:
             app.logger.warning(
-                "Character OCR found no boxes; using selected text region"
+                "Character OCR found no boxes; using contrast mask fallback"
             )
 
     return mask, character_count
@@ -2320,29 +2397,31 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
 def build_fallback_movement_mask(image, x, y, width, height):
     text_crop = image.crop((x, y, x + width, y + height))
     gray = np.array(text_crop.convert("L"), dtype=np.uint8)
+
     background = float(np.median(gray))
     difference = np.abs(gray.astype(np.float32) - background)
     threshold = max(18, float(np.percentile(difference, 65)))
     foreground = difference >= threshold
 
     if np.any(foreground):
-        mask_crop = Image.fromarray(foreground.astype(np.uint8) * 255)
+        mask_crop = Image.fromarray(
+            foreground.astype(np.uint8) * 255
+        )
         mask_crop = mask_crop.filter(ImageFilter.MaxFilter(3))
     else:
         mask_crop = Image.new("L", text_crop.size, 0)
 
-    mask = Image.new("L", image.size, 0)
-    mask.paste(mask_crop, (x, y))
-    return mask
-
-
+    return mask_crop
 @app.route("/api/preservation/inline-edit", methods=["POST"])
+
 def inline_edit_text():
     data = request.get_json(silent=True) or {}
     restoration_mode = parse_restoration_mode(data)
     preview_only = data.get("preview_only") is True
     move_only = data.get("move_only", False)
     auto_match_font = data.get("auto_match_font", False)
+    preserve_font_size = data.get("preserve_font_size", False)
+    background_filename = data.get("background_filename")
     style_overrides = data.get("style_overrides", {})
 
     if restoration_mode is None:
@@ -2354,8 +2433,14 @@ def inline_edit_text():
     if not isinstance(move_only, bool):
         return jsonify({"error": "Invalid text movement option"}), 400
 
+    if not isinstance(preserve_font_size, bool):
+        return jsonify({"error": "Invalid font size preservation option"}), 400
+
     if move_only and preview_only:
         return jsonify({"error": "Text movement cannot be preview-only"}), 400
+
+    if move_only and background_filename:
+        return jsonify({"error": "Text movement cannot use a cleaned background"}), 400
 
     if move_only:
         auto_match_font = False
@@ -2408,14 +2493,31 @@ def inline_edit_text():
     if width <= 0 or height <= 0:
         return jsonify({"error": "Invalid text region dimensions"}), 400
 
-    file_path = get_safe_source_path(filename)
+    file_path = (
+        get_safe_output_path(background_filename)
+        if background_filename
+        else get_safe_source_path(filename)
+    )
 
     if not file_path:
-        return jsonify({"error": "Working image not found"}), 404
+        return jsonify({
+            "error": (
+                "Cleaned preview background not found"
+                if background_filename
+                else "Working image not found"
+            )
+        }), 404
+
+    source = None
+    original = None
 
     try:
-        with Image.open(file_path) as source:
+        source = open_image(file_path)
+        original = source
+        if source.mode != "RGB":
             original = source.convert("RGB")
+            source.close()
+            source = None
 
         image_width, image_height = original.size
 
@@ -2431,6 +2533,11 @@ def inline_edit_text():
 
         target_width = min(width, image_width - target_x)
         target_height = min(height, image_height - target_y)
+        source_region = (
+            original.crop((x, y, x + target_width, y + target_height))
+            if move_only
+            else None
+        )
 
         if move_only:
             fallback_color = parse_hex_color(
@@ -2574,65 +2681,111 @@ def inline_edit_text():
         if style_overrides:
             applied_style["detection_method"] = "user-selected"
 
-        mask, character_count = build_character_text_mask(
-            original,
-            x,
-            y,
-            width,
-            height,
-            padding=1
-        )
 
-        if mask.getbbox() is None:
-            return jsonify({
-                "error": "Could not identify text characters in the selected region."
-            }), 422
+        mask = None
+        character_count = 0
 
-        if character_count:
-            print(
-                f"Removing {character_count} selected text characters with "
-                f"{restoration_mode} restoration..."
-            )
+        if background_filename:
+            cleaned_image = original
+
         else:
-            print(
-                f"Removing text from the selected region with "
-                f"{restoration_mode} restoration..."
+            mask, character_count = build_character_text_mask(
+                original,
+                x,
+                y,
+                width,
+                height,
+                padding=1
             )
-        cleaned_image = inpaint_background(
-            original,
-            mask,
-            feather_radius=2,
-            restoration_mode=restoration_mode
-        )
+
+            if mask.getbbox() is None:
+                return jsonify({
+                    "error": (
+                        "Could not identify text characters in the selected "
+                        "region."
+                    )
+                }), 422
+
+            if character_count:
+                print(
+                    f"Removing {character_count} selected text characters "
+                    f"with {restoration_mode} restoration..."
+                )
+            else:
+                print(
+                    f"Removing text from the selected region with "
+                    f"{restoration_mode} restoration..."
+                )
+
+            # Create a smaller restoration crop with surrounding context.
+            restore_padding = max(128, max(width, height))
+
+            crop_left = max(0, x - restore_padding)
+            crop_top = max(0, y - restore_padding)
+            crop_right = min(
+                image_width,
+                x + width + restore_padding
+            )
+            crop_bottom = min(
+                image_height,
+                y + height + restore_padding
+            )
+
+            restore_crop = original.crop((
+                crop_left,
+                crop_top,
+                crop_right,
+                crop_bottom
+            ))
+
+            restore_mask = Image.new(
+                "L",
+                restore_crop.size,
+                0
+            )
+
+            restore_mask.paste(
+                mask,
+                (x - crop_left, y - crop_top)
+            )
+
+            restored_crop = inpaint_background(
+                restore_crop,
+                restore_mask,
+                feather_radius=2,
+                restoration_mode=restoration_mode
+            )
+
+            cleaned_image = original
+
+            cleaned_image.paste(
+                restored_crop,
+                (crop_left, crop_top)
+            )
 
         if move_only:
             movement_mask = mask
-            if not character_count:
-                movement_mask = build_fallback_movement_mask(
-                    original,
-                    x,
-                    y,
-                    width,
-                    height
-                )
-                if movement_mask.getbbox() is None:
-                    return jsonify({
-                        "error": "Could not identify text pixels to move."
-                    }), 422
 
-            source_region = original.crop(
-                (x, y, x + target_width, y + target_height)
-            )
-            source_mask = movement_mask.crop(
-                (x, y, x + target_width, y + target_height)
-            )
+            if movement_mask is None or movement_mask.getbbox() is None:
+                return jsonify({
+                    "error": "Could not identify text pixels to move."
+                }), 422
+
+            source_mask = movement_mask.crop((
+                0,
+                0,
+                target_width,
+                target_height
+            ))
+
             cleaned_image.paste(
                 source_region,
                 (target_x, target_y),
                 source_mask
             )
 
-        elif preview_only:
+
+        elif preview_only and not background_filename:
             output_filename = f"edited_{uuid.uuid4().hex}.png"
             output_path = os.path.join(OUTPUT_FOLDER, output_filename)
             cleaned_image.save(output_path, format="PNG")
@@ -2656,37 +2809,45 @@ def inline_edit_text():
             return jsonify(response_data)
 
         else:
-            font = get_replacement_font(
-                font_family,
-                font_weight,
-                font_style,
-                applied_style["font_size"],
-                strict=True
+            cleaned_image = render_inline_text(
+                cleaned_image,
+                replacement_text,
+                (target_x, target_y, target_width, target_height),
+                applied_style,
+                preserve_font_size=preserve_font_size
             )
 
-            cleaned_image = draw_styled_text(
-                image=cleaned_image,
-                text=replacement_text,
-                box=(target_x, target_y, target_width, target_height),
-                font=font,
-                text_color=text_color,
-                text_align=applied_style["text_align"],
-                letter_spacing=applied_style["letter_spacing"],
-                text_effect=applied_style["text_effect"],
-                outline_color=parse_hex_color(
-                    applied_style["outline_color"],
-                    (255, 255, 255)
-                ),
-                outline_width=applied_style["outline_width"],
-                shadow_color=parse_hex_color(
-                    applied_style["shadow_color"],
-                    (0, 0, 0)
-                ),
-                shadow_blur=applied_style["shadow_blur"],
-                font_weight=font_weight,
-                vertical_scale=applied_style["vertical_scale"],
-                glyph_bounds=True
-            )
+            if preview_only:
+                preview_path = os.path.join(
+                    OUTPUT_FOLDER,
+                    f"inline_preview_{uuid.uuid4().hex}.png"
+                )
+
+                def remove_preview_file():
+                    try:
+                        os.remove(preview_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as error:
+                        app.logger.warning(
+                            "Could not remove temporary inline preview %s: %s",
+                            preview_path,
+                            error
+                        )
+
+                try:
+                    cleaned_image.save(preview_path, format="PNG")
+                    response = send_file(
+                        preview_path,
+                        mimetype="image/png"
+                    )
+                except Exception:
+                    remove_preview_file()
+                    raise
+
+                response.call_on_close(remove_preview_file)
+                response.headers["Cache-Control"] = "no-store"
+                return response
 
         output_filename = f"edited_{uuid.uuid4().hex}.png"
         output_path = os.path.join(OUTPUT_FOLDER, output_filename)
@@ -2729,6 +2890,11 @@ def inline_edit_text():
             "error": "Inline text editing failed",
             "details": str(error)
         }), 500
+    finally:
+        if original is not None and original is not source:
+            original.close()
+        if source is not None:
+            source.close()
 
 
 # ==================================================

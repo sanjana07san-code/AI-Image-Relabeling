@@ -17,9 +17,20 @@ function apiUrl(path) {
   return `${API}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
-function fitInlineTextFontSize(text, style, width, height, scale) {
+function fitInlineTextFontSize(
+  text,
+  style,
+  width,
+  height,
+  scale,
+  fitToBox = true
+) {
   const fontSize = Number(style?.font_size);
   const baseSize = fontSize * scale;
+
+  if (!fitToBox) {
+    return Math.max(1, baseSize);
+  }
 
   if (!Number.isFinite(baseSize) || baseSize <= 0 || !text) {
     return Math.max(1, baseSize || 1);
@@ -108,6 +119,9 @@ export default function App() {
   const newTextDragRef = useRef(null);
   const inlineEditSnapshotRef = useRef(null);
   const inlineEditRequestRef = useRef(0);
+  const inlinePreviewRequestRef = useRef(0);
+  const inlinePreviewControllerRef = useRef(null);
+  const inlinePreviewUrlRef = useRef("");
   const textStyleOverridesRef = useRef({});
   const ocrRequestRef = useRef({
     filename: "",
@@ -186,6 +200,177 @@ export default function App() {
     };
   }, [zoom, imageDimensions.width, currentImage]);
 
+  useEffect(() => {
+  const requestId = ++inlinePreviewRequestRef.current;
+  const editor = inlineEditor;
+
+  if (!editor || editor.status !== "ready") {
+    if (inlinePreviewUrlRef.current) {
+      URL.revokeObjectURL(inlinePreviewUrlRef.current);
+      inlinePreviewUrlRef.current = "";
+    }
+    return undefined;
+  }
+
+  if (!editor.backgroundFilename || !currentFilename) {
+    return undefined;
+  }
+
+  if (!editor.text.trim()) {
+    if (inlinePreviewUrlRef.current) {
+      URL.revokeObjectURL(inlinePreviewUrlRef.current);
+      inlinePreviewUrlRef.current = "";
+    }
+
+    setInlineEditor(previous =>
+      previous?.requestToken === editor.requestToken
+        ? {
+            ...previous,
+            previewImageUrl: "",
+            previewRendering: false,
+          }
+        : previous
+    );
+
+    return undefined;
+  }
+
+  let cancelled = false;
+  const controller = new AbortController();
+  inlinePreviewControllerRef.current = controller;
+
+  setInlineEditor(previous =>
+    previous?.requestToken === editor.requestToken
+      ? { ...previous, previewRendering: true }
+      : previous
+  );
+
+  const timeout = window.setTimeout(async () => {
+    try {
+      const response = await fetch(
+        `${API}/api/preservation/inline-edit`,
+        {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: currentFilename,
+            replacement_text: editor.text.trim(),
+            original_text: editor.item.text || "",
+            x: editor.item.x,
+            y: editor.item.y,
+            width: editor.item.width,
+            height: editor.item.height,
+            target_x: editor.targetX,
+            target_y: editor.targetY,
+            background_filename: editor.backgroundFilename,
+            auto_match_font: false,
+            style_overrides: editor.style,
+            preserve_font_size: Object.prototype.hasOwnProperty.call(
+              editor.styleOverrides || {},
+              "font_size"
+            ),
+            restoration_mode: restorationMode,
+            preview_only: true,
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(
+          result.error || "Could not render the live text preview."
+        );
+      }
+
+      const previewUrl = URL.createObjectURL(await response.blob());
+      if (inlinePreviewControllerRef.current === controller) {
+        inlinePreviewControllerRef.current = null;
+      }
+
+      if (
+        cancelled ||
+        inlinePreviewRequestRef.current !== requestId
+      ) {
+        URL.revokeObjectURL(previewUrl);
+        return;
+      }
+
+      if (inlinePreviewUrlRef.current) {
+        URL.revokeObjectURL(inlinePreviewUrlRef.current);
+      }
+
+      inlinePreviewUrlRef.current = previewUrl;
+
+      setInlineEditor(previous =>
+        previous?.requestToken === editor.requestToken
+          ? {
+              ...previous,
+              previewImageUrl: previewUrl,
+              previewRendering: false,
+            }
+          : previous
+      );
+    } catch (error) {
+      if (inlinePreviewControllerRef.current === controller) {
+        inlinePreviewControllerRef.current = null;
+      }
+
+      if (
+        cancelled ||
+        error.name === "AbortError" ||
+        inlinePreviewRequestRef.current !== requestId
+      ) {
+        return;
+      }
+
+      setInlineEditor(previous =>
+        previous?.requestToken === editor.requestToken
+          ? {
+              ...previous,
+              previewRendering: false,
+            }
+          : previous
+      );
+
+      setMessage(
+        error.message || "Could not render the live text preview."
+      );
+    }
+  }, 500);
+
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timeout);
+    controller.abort();
+    if (inlinePreviewControllerRef.current === controller) {
+      inlinePreviewControllerRef.current = null;
+    }
+  };
+}, [
+  inlineEditor?.text,
+  inlineEditor?.style,
+  inlineEditor?.styleOverrides,
+  inlineEditor?.status,
+  inlineEditor?.requestToken,
+  inlineEditor?.backgroundFilename,
+  currentFilename,
+  restorationMode,
+]);
+
+  useEffect(
+    () => () => {
+      inlinePreviewRequestRef.current += 1;
+      inlinePreviewControllerRef.current?.abort();
+      inlinePreviewControllerRef.current = null;
+      if (inlinePreviewUrlRef.current) {
+        URL.revokeObjectURL(inlinePreviewUrlRef.current);
+        inlinePreviewUrlRef.current = "";
+      }
+    },
+    []
+  );
+
   function updateTextStyle(key, value) {
     setTextStyle((previous) => ({ ...previous, [key]: value }));
 
@@ -214,6 +399,16 @@ export default function App() {
         styleOverrides,
       };
     });
+  }
+
+  function adjustInlineFontSize(amount) {
+    if (!inlineEditor?.style) return;
+
+    const currentSize = Number(inlineEditor.style.font_size) || 1;
+    updateTextStyle(
+      "font_size",
+      Math.max(1, Math.min(300, currentSize + amount))
+    );
   }
 
   function placeNewText(point) {
@@ -1378,6 +1573,10 @@ export default function App() {
         throw new Error("The backend did not return a cleaned preview.");
       }
 
+      if (!result.output_filename) {
+        throw new Error("The backend did not return the cleaned background file.");
+      }
+
       const responseAppliedStyle = result.applied_style || {};
       const responseDetectedStyle =
         result.detected_style || responseAppliedStyle;
@@ -1444,6 +1643,7 @@ export default function App() {
           ? {
               ...previous,
               backgroundUrl: apiUrl(backgroundUrl),
+              backgroundFilename: result.output_filename,
               detectedStyle,
               style: appliedStyle,
               fontMatchWarning: result.font_match_warning || "",
@@ -1489,6 +1689,9 @@ export default function App() {
     if (!inlineEditor && !inlineEditSnapshotRef.current) return;
 
     inlineEditRequestRef.current += 1;
+    inlinePreviewRequestRef.current += 1;
+    inlinePreviewControllerRef.current?.abort();
+    inlinePreviewControllerRef.current = null;
     const snapshot = inlineEditSnapshotRef.current;
 
     setInlineEditor(null);
@@ -1685,6 +1888,10 @@ export default function App() {
 
     const item = inlineEditor.item;
 
+    inlinePreviewRequestRef.current += 1;
+    inlinePreviewControllerRef.current?.abort();
+    inlinePreviewControllerRef.current = null;
+
     setLoading(true);
     setMessage("Applying inline text edit...");
 
@@ -1705,8 +1912,13 @@ export default function App() {
             target_y: inlineEditor.targetY,
             original_text: item.text || "",
             original_color: item.original_color,
-            auto_match_font: inlineEditor.autoMatchFont,
-            style_overrides: inlineEditor.styleOverrides || {},
+            background_filename: inlineEditor.backgroundFilename,
+            auto_match_font: false,
+            style_overrides: inlineEditor.style,
+            preserve_font_size: Object.prototype.hasOwnProperty.call(
+              inlineEditor.styleOverrides || {},
+              "font_size"
+            ),
             restoration_mode: restorationMode,
           }),
         }
@@ -1986,16 +2198,25 @@ export default function App() {
         : top;
 
       if (isEditing) {
+        const preserveFontSize = Object.prototype.hasOwnProperty.call(
+          inlineEditor.styleOverrides || {},
+          "font_size"
+        );
         const editorFontSize = inlineEditor.style
           ? fitInlineTextFontSize(
               inlineEditor.text,
               inlineEditor.style,
               item.width,
               item.height,
-              imageDisplayScale
+              imageDisplayScale,
+              !preserveFontSize
             )
           : 1;
         const editorHeight = item.height * imageDisplayScale;
+        const showRenderedPreview = Boolean(
+          inlineEditor.previewImageUrl &&
+          !inlineEditor.previewRendering
+        );
 
         return (
           <div
@@ -2050,13 +2271,19 @@ export default function App() {
                       ? 900
                       : inlineEditor.style.font_weight,
                   fontStyle: inlineEditor.style.font_style,
-                  color: inlineEditor.style.font_color,
+                  color: showRenderedPreview
+                    ? "transparent"
+                    : inlineEditor.style.font_color,
+                  WebkitTextFillColor: showRenderedPreview
+                    ? "transparent"
+                    : inlineEditor.style.font_color,
                   caretColor: inlineEditor.style.font_color,
                   textAlign: inlineEditor.style.text_align,
                   letterSpacing: `${
                     inlineEditor.style.letter_spacing * imageDisplayScale
                   }px`,
                   textShadow:
+                    !showRenderedPreview &&
                     inlineEditor.style.text_effect === "shadow"
                       ? `${
                           2 * imageDisplayScale
@@ -2065,6 +2292,7 @@ export default function App() {
                         }px ${inlineEditor.style.shadow_color}`
                       : "none",
                   WebkitTextStroke:
+                    !showRenderedPreview &&
                     inlineEditor.style.text_effect === "outline"
                       ? `${
                           inlineEditor.style.outline_width * imageDisplayScale
@@ -2422,7 +2650,7 @@ export default function App() {
                   onChange={(event) =>
                     setRestorationMode(event.target.value)
                   }
-                  disabled={loading}
+                  disabled={loading || Boolean(inlineEditor)}
                 >
                   <option value="photo">Photo / texture (LaMa)</option>
                   <option value="illustration">
@@ -2510,14 +2738,14 @@ export default function App() {
                       inlineEditor.status === "ready" && (
                         <img
                           className="inline-clean-preview"
-                          src={inlineEditor.backgroundUrl}
+                          src={
+                            inlineEditor.previewImageUrl &&
+                            !inlineEditor.previewRendering
+                              ? inlineEditor.previewImageUrl
+                              : inlineEditor.backgroundUrl
+                          }
                           alt=""
                           crossOrigin="anonymous"
-                          onLoad={() =>
-                            handleInlinePreviewLoaded(
-                              inlineEditor.requestToken
-                            )
-                          }
                           onError={() =>
                             handleInlinePreviewError(
                               inlineEditor.requestToken
@@ -2950,9 +3178,66 @@ export default function App() {
               {tool === "text" && (
                 <div className="text-edit-panel">
                   {inlineEditor && (
-                    <p className="inline-editing-indicator" role="status">
-                      Editing: {inlineEditor.item.text || "selected text"}
-                    </p>
+                    <>
+                      <p className="inline-editing-indicator" role="status">
+                        Editing: {inlineEditor.item.text || "selected text"}
+                      </p>
+                      {inlineEditor.style && (
+                        <div
+                          className="inline-font-size-controls"
+                          role="group"
+                          aria-label="Live font size controls"
+                        >
+                          <span>Live font size (image pixels)</span>
+                          <button
+                            type="button"
+                            className="remove-button"
+                            aria-label="Decrease font size"
+                            onClick={() => adjustInlineFontSize(-1)}
+                            disabled={
+                              loading ||
+                              Number(inlineEditor.style.font_size) <= 1
+                            }
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            min="1"
+                            max="300"
+                            aria-label="Live font size"
+                            value={inlineEditor.style.font_size}
+                            onChange={(event) => {
+                              const size = Number(event.target.value);
+                              if (Number.isFinite(size) && size > 0) {
+                                updateTextStyle(
+                                  "font_size",
+                                  Math.min(300, Math.round(size))
+                                );
+                              }
+                            }}
+                            disabled={loading}
+                          />
+                          <button
+                            type="button"
+                            className="remove-button"
+                            aria-label="Increase font size"
+                            onClick={() => adjustInlineFontSize(1)}
+                            disabled={
+                              loading ||
+                              Number(inlineEditor.style.font_size) >= 300
+                            }
+                          >
+                            +
+                          </button>
+                          <small>
+                            The on-image preview updates as you type or change
+                            size; zoom scales the preview without changing the
+                            image-space font size.
+                          </small>
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div className="panel-heading">
@@ -3010,9 +3295,19 @@ export default function App() {
                         <input
                           id="replacement-input"
                           value={replacement}
-                          onChange={(event) =>
-                            setReplacement(event.target.value)
-                          }
+                          onChange={(event) => {
+                            const text = event.target.value;
+                            setReplacement(text);
+                            setInlineEditor((previous) =>
+                              previous
+                                ? {
+                                    ...previous,
+                                    text,
+                                    hasStartedReplacement: true,
+                                  }
+                                : previous
+                            );
+                          }}
                           placeholder="Type replacement text..."
                           disabled={loading}
                         />

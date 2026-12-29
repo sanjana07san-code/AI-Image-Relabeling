@@ -40,7 +40,7 @@ The application uses a React frontend and a Python Flask backend, with AI models
 - Upload images in PNG, JPG, JPEG, and WEBP formats.
 - Preview uploaded and edited images.
 - Download processed images.
-- Supports a maximum upload size of 20 MB.
+- Supports uploads up to 20 MB and 225 million pixels by default.
 
 ---
 
@@ -359,7 +359,9 @@ Performance depends on the input image size and computer hardware.
 - GPU acceleration is not required by the current backend implementation.
 - Model weights must be downloaded separately.
 - Uploaded and processed images are stored in local folders.
-- The application currently accepts images up to 20 MB.
+- Set `PIXELMIND_MAX_IMAGE_PIXELS` to change the default 225-million-pixel
+  ceiling; larger images are rejected without resizing.
+- The application accepts uploads up to 20 MB.
 - The English EasyOCR model is configured for English text recognition.
 - Tesseract must be installed separately from Python packages.
 
