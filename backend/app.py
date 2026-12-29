@@ -2316,7 +2316,7 @@ def add_new_text():
 
 def build_character_text_mask(image, x, y, width, height, padding=1):
     text_crop = image.crop((x, y, x + width, y + height))
-    character_ocr_error = None
+    gray = np.asarray(text_crop.convert("L"), dtype=np.uint8)
 
     try:
         character_boxes = pytesseract.image_to_boxes(
@@ -2324,6 +2324,7 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
             lang="eng",
             config="--oem 3 --psm 6"
         )
+        character_ocr_error = None
     except (
         pytesseract.TesseractNotFoundError,
         pytesseract.TesseractError
@@ -2331,8 +2332,7 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
         character_boxes = ""
         character_ocr_error = error
 
-    mask = Image.new("L", text_crop.size, 0)
-    mask_draw = ImageDraw.Draw(mask)
+    movement_array = np.zeros(gray.shape, dtype=np.uint8)
     character_count = 0
 
     for line in character_boxes.splitlines():
@@ -2346,52 +2346,80 @@ def build_character_text_mask(image, x, y, width, height, padding=1):
         except ValueError:
             continue
 
-        char_left = max(0, left)
-        char_right = min(width, right)
-        char_top = max(0, height - top)
-        char_bottom = min(height, height - bottom)
+        left = max(0, left)
+        right = min(width, right)
+        top = max(0, height - top)
+        bottom = min(height, height - bottom)
 
-        if char_right <= char_left or char_bottom <= char_top:
+        if right <= left or bottom <= top:
             continue
 
-        mask_draw.rectangle(
-            (
-                char_left,
-                char_top,
-                char_right - 1,
-                char_bottom - 1
-            ),
-            fill=255
+        char_crop = gray[top:bottom, left:right]
+
+        if char_crop.size == 0:
+            continue
+
+        _, dark_mask = cv2.threshold(
+            char_crop,
+            0,
+            255,
+            cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
         )
+
+        _, light_mask = cv2.threshold(
+            char_crop,
+            0,
+            255,
+            cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+
+        border = np.concatenate((
+            char_crop[0, :],
+            char_crop[-1, :],
+            char_crop[:, 0],
+            char_crop[:, -1]
+        ))
+
+        background_value = float(np.median(border))
+        center_value = float(np.median(char_crop))
+
+        selected_mask = (
+            dark_mask
+            if center_value < background_value
+            else light_mask
+        )
+
+        movement_array[top:bottom, left:right] = np.maximum(
+            movement_array[top:bottom, left:right],
+            selected_mask
+        )
+
         character_count += 1
 
-    if character_count:
-        if padding > 0:
-            mask = mask.filter(
-                ImageFilter.MaxFilter(padding * 2 + 1)
-            )
-    else:
-        mask = build_fallback_movement_mask(
+    movement_mask = Image.fromarray(movement_array, mode="L")
+
+    if character_count == 0 or movement_mask.getbbox() is None:
+        movement_mask = build_fallback_movement_mask(
             image, x, y, width, height
         )
 
-        if mask.getbbox() is None:
-            ImageDraw.Draw(mask).rectangle(
-                (0, 0, width - 1, height - 1),
-                fill=255
-            )
+        if movement_mask.getbbox() is None:
+            if character_ocr_error:
+                app.logger.warning(
+                    "Character OCR failed: %s",
+                    character_ocr_error
+                )
 
-        if character_ocr_error:
-            app.logger.warning(
-                "Character OCR failed; using contrast mask fallback: %s",
-                character_ocr_error
-            )
-        else:
-            app.logger.warning(
-                "Character OCR found no boxes; using contrast mask fallback"
-            )
+            return movement_mask, 0
 
-    return mask, character_count
+    restoration_mask = movement_mask.copy()
+
+    if padding > 0:
+        restoration_mask = restoration_mask.filter(
+            ImageFilter.MaxFilter(padding * 2 + 1)
+        )
+
+    return movement_mask, character_count
 
 
 def build_fallback_movement_mask(image, x, y, width, height):
@@ -2650,11 +2678,14 @@ def inline_edit_text():
                 continue
 
             try:
-                value = int(style_overrides[key])
+                if key == "letter_spacing":
+                    value = float(style_overrides[key])
+                else:
+                    value = int(style_overrides[key])
             except (TypeError, ValueError):
                 return jsonify({"error": f"Invalid {key}"}), 400
 
-            if value < minimum or value > maximum:
+            if not minimum <= value <= maximum:
                 return jsonify({"error": f"Invalid {key}"}), 400
 
             if key == "font_size" and value == 0:
@@ -2683,28 +2714,35 @@ def inline_edit_text():
 
 
         mask = None
+        movement_mask = None
         character_count = 0
 
         if background_filename:
             cleaned_image = original
 
         else:
-            mask, character_count = build_character_text_mask(
-                original,
-                x,
-                y,
-                width,
-                height,
-                padding=1
+            movement_mask, character_count = build_character_text_mask(
+              original,
+               x,
+               y,
+              width,
+             height,
+             padding=1
             )
 
+            mask = movement_mask.copy()
+
+            if mask.getbbox() is not None:
+              mask = mask.filter(ImageFilter.MaxFilter(3))
+
+
             if mask.getbbox() is None:
-                return jsonify({
-                    "error": (
-                        "Could not identify text characters in the selected "
-                        "region."
-                    )
-                }), 422
+                 if move_only:
+                    return jsonify({
+                        "error": "Could not identify text pixels to move."
+                    }), 422
+
+                 mask = Image.new("L", (width, height), 255)
 
             if character_count:
                 print(
@@ -2764,7 +2802,6 @@ def inline_edit_text():
             )
 
         if move_only:
-            movement_mask = mask
 
             if movement_mask is None or movement_mask.getbbox() is None:
                 return jsonify({
